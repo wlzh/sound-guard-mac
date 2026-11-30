@@ -1,6 +1,40 @@
 import AppKit
 import GuardCore
 
+enum StatusVolume: String, CaseIterable {
+    case audible = "BrandMark"
+    case silent = "BrandMarkSilent"
+    case unknown = "BrandMarkUnknown"
+
+    init(device: OutputDevice?, state: GuardState) {
+        switch state {
+        case .fault, .retrying, .sleeping:
+            self = .unknown
+        default:
+            guard let device else { self = .unknown; return }
+            if device.muted { self = .silent }
+            else if !device.controllable || !device.volume.isFinite || !(0...1).contains(device.volume) {
+                self = .unknown
+            } else {
+                self = device.volume == 0 ? .silent : .audible
+            }
+        }
+    }
+
+    var accessibilityLabel: String {
+        switch self {
+        case .audible: return "声音守卫：音量非零"
+        case .silent: return "声音守卫：音量为 0 或已静音"
+        case .unknown: return "声音守卫：音量未知"
+        }
+    }
+
+    private static let images: [Self: NSImage] = Dictionary(uniqueKeysWithValues: allCases.compactMap { state in
+        BrandAssets.template(state.rawValue, size: 20).map { (state, $0) }
+    })
+    var image: NSImage? { Self.images[self] }
+}
+
 enum BrandAssets {
     static let accent = NSColor(srgbRed: 0.035, green: 0.52, blue: 0.44, alpha: 1)
     static func resource(_ name: String, ext: String) -> URL {
@@ -9,7 +43,10 @@ enum BrandAssets {
             .appendingPathComponent("Resources/\(name).\(ext)")
     }
     static func mark(size: CGFloat = 20) -> NSImage? {
-        guard let image = NSImage(contentsOf: resource("BrandMark", ext: "svg")) else { return nil }
+        template("BrandMark", size: size)
+    }
+    static func template(_ name: String, size: CGFloat) -> NSImage? {
+        guard let image = NSImage(contentsOf: resource(name, ext: "svg")) else { return nil }
         image.size = NSSize(width: size, height: size); image.isTemplate = true; return image
     }
     static func icon(size: CGFloat = 80) -> NSImage? {

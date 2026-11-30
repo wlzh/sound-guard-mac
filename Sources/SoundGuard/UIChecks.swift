@@ -17,6 +17,32 @@ func runUIChecks(outputDirectory: URL?) throws {
     var p = Preferences(); p.selectedDevices[headphones.selectionID] = headphones.name
     delegate.controller.configure(p)
     precondition(BrandAssets.mark()?.isTemplate == true && BrandAssets.icon() != nil)
+    let volumeImages = StatusVolume.allCases.compactMap { $0.image?.tiffRepresentation }
+    precondition(volumeImages.count == 3 && Set(volumeImages).count == 3)
+    precondition(StatusVolume.allCases.allSatisfy { $0.image?.isTemplate == true })
+    let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    delegate.status = status
+    func checkStatusVolume(_ device: OutputDevice?, _ state: GuardState, _ expected: StatusVolume) {
+        delegate.previewCurrent = device; delegate.previewState = state
+        delegate.updateStatus()
+        precondition(status.button?.image === expected.image)
+        precondition(status.button?.accessibilityLabel() == expected.accessibilityLabel)
+        precondition(status.button?.accessibilityHelp() == "声音守卫：" + delegate.stateText)
+        precondition(status.button?.toolTip == nil)
+    }
+    checkStatusVolume(builtIn, .zero, .silent)
+    checkStatusVolume(headphones, .playing, .audible)
+    checkStatusVolume(headphones, .paused, .audible)
+    checkStatusVolume(builtIn, .paused, .silent)
+    checkStatusVolume(builtIn, .excluded, .silent)
+    let muted = OutputDevice(id: 1, uid: builtIn.uid, name: builtIn.name, builtInSpeaker: true, volume: 0.3, muted: true)
+    checkStatusVolume(muted, .muted, .silent)
+    checkStatusVolume(delegate.previewDevices?.last, .unsupported, .unknown)
+    checkStatusVolume(nil, .unavailable, .unknown)
+    checkStatusVolume(headphones, .retrying, .unknown)
+    checkStatusVolume(headphones, .waiting(60), .audible)
+    checkStatusVolume(builtIn, .zero, .silent)
+    NSStatusBar.system.removeStatusItem(status); delegate.status = nil
     precondition(UI.alert(message: "品牌检查").icon != nil)
     delegate.settings = delegate.window("声音守卫设置", width: 580, height: 650)
     delegate.rebuildSettings()
@@ -253,17 +279,5 @@ func runUIChecks(outputDirectory: URL?) throws {
     delegate.about?.close(); delegate.settings?.close()
     precondition(delegate.about == nil && delegate.settings == nil && delegate.settingsFeedback == nil)
     precondition(UserDefaults.standard.data(forKey: "preferences.v1") == originalPreferences)
-    let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    statusItem.button?.image = BrandAssets.mark()
-    statusItem.button?.setAccessibilityLabel("声音守卫：声波盾牌")
-    delegate.status = statusItem
-    delegate.updateStatus()
-    precondition(statusItem.button?.toolTip == nil)
-    precondition(statusItem.button?.accessibilityLabel() == "声音守卫：声波盾牌")
-    precondition(statusItem.button?.accessibilityHelp() == "声音守卫：" + delegate.stateText)
-    delegate.updateStatus()
-    precondition(statusItem.button?.toolTip == nil)
-    delegate.status = nil
-    NSStatusBar.system.removeStatusItem(statusItem)
     print("UI_CHECKS=PASS; PREFERENCES_ISOLATED=PASS; PREVIEWS=SYNTHETIC; MENU_PREVIEW=STRUCTURE_NOT_OS_SCREENSHOT")
 }

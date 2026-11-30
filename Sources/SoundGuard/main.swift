@@ -51,8 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { NSApp.terminate(nil); return }
         NSApp.setActivationPolicy(.accessory)
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        status.button?.image = BrandAssets.mark()
-        status.button?.setAccessibilityLabel("声音守卫：声波盾牌")
+        updateStatus()
         let menu = NSMenu(); menu.delegate = self; status.menu = menu
         controller.onUpdate = { [weak self] in self?.updateStatus() }
         recoveryPresenter.onRestore = { [weak self] prompt, targetPercent in
@@ -120,7 +119,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         } catch { /* On-demand diagnostics must never affect protection. */ }
     }
     func updateStatus() {
-        status?.button?.setAccessibilityHelp("声音守卫：" + stateText)
+        if let button = status?.button {
+            let volume = StatusVolume(device: displayDevice, state: displayState)
+            if button.image !== volume.image {
+                button.image = volume.image
+                button.setAccessibilityLabel(volume.accessibilityLabel)
+            }
+            button.setAccessibilityHelp("声音守卫：" + stateText)
+        }
         if let visible = recoveryPresenter.currentPromptID, controller.recoveryPromptID != visible {
             recoveryPresenter.close()
         }

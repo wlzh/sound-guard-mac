@@ -18,7 +18,7 @@ if grep -a -qE '/Users/|/home/' "$APP/Contents/MacOS/SoundGuard"; then
     exit 1
 fi
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-cp Resources/BrandMark.svg Resources/AppIcon.svg "$APP/Contents/Resources/"
+cp Resources/BrandMark*.svg Resources/AppIcon.svg "$APP/Contents/Resources/"
 swift scripts/make-icon.swift "$STAGING/AppIcon.iconset"
 iconutil -c icns "$STAGING/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
