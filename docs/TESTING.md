@@ -16,6 +16,8 @@
 
 实机悬停验证：System Events 定位状态项（24×24，无障碍标签“声音守卫：声波盾牌”、AX help 为实时状态文字“声音守卫：音量为 0，等待新的播放活动”，VoiceOver 通道正常）；CGEvent 将鼠标移至图标中心驻留 6–7 秒（超过系统提示延迟），CGWindowList 屏上窗口前后对比无任何新增窗口（NEW_WINDOWS=0，两轮独立执行），区域截屏确认图标下方无提示文字弹出。`preferences.v1` 安装前后导出 SHA256 一致（`fe4950989ef12e7368c1d9e6df18bcaf2789cf8192091a0c1e7af28f54e44542`），既有例外名单原样保留。未修改音量、TCC 或登录项。
 
+本轮源码提交 `4d4320d` 按用户要求提交并推送至 main；GitHub Actions `macOS checks` [run 46335130499](https://github.com/wlzh/sound-guard-mac/actions/runs/46335130499) 通过（validate 约 1m46s，完整 package-release 门禁）。未发布公开 Release，本地发行包不等于公开附件。
+
 ## v0.4.7 历史结果
 
 当前 130 项回归、674 次断言通过：29 项策略/偏好/诊断、86 项注入控制器、7 项信号健康、5 项 C 摘要、3 项 Tap 配置与平台身份测试。新增 1 项裸进程身份回归：以测试进程自身 PID（SPM 裸可执行）调用 `SystemAudio.playbackProcess`，断言身份与名称非空、bundleId 缺失时可执行路径身份与 `IgnoredRecoveryApp.matches` 匹配；既有 129 项无行为性变更。原生 UI 自检新增路径型来源提示检查（合成 `/usr/bin/afplay` 进程弹出时显示“afplay 已开始播放”且“不再提醒”存在）。
