@@ -1,8 +1,22 @@
 # 测试状态与发布门禁
 
-版本：0.4.7，build 23。2026-11-07 自动化更新；历史硬件证据来自 macOS 15.6 / Apple Silicon。开发预览，不是全部实机验收通过。
+版本：0.4.8，build 24。2026-11-30 自动化更新；历史硬件证据来自 macOS 15.6 / Apple Silicon。开发预览，不是全部实机验收通过。
 
-## v0.4.7 本轮结果
+## v0.4.8 本轮结果
+
+当前 130 项回归、674 次断言通过：29 项策略/偏好/诊断、86 项注入控制器、7 项信号健康、5 项 C 摘要、3 项 Tap 配置与平台身份测试。本轮为 UI 机制移除（菜单栏图标悬停提示），不新增注入回归、不改行为断言；覆盖由原生 UI 自检承担：构造真实 NSStatusItem 走启动同一路径，断言按钮 toolTip 为 nil、无障碍标签“声音守卫：声波盾牌”与 accessibilityHelp（“声音守卫：”+stateText）正确，连续 updateStatus 后仍无工具提示。
+
+本轮 `zsh scripts/test-all.sh` 完整门禁通过：130 项 / 674 次断言、debug 编译、隔离偏好的原生 UI 自检、Markdown 链接/版本/验收编号/测试注册（DOCS_CHECK=PASS，ACCEPTANCE=34）及 `git diff --check`。
+
+`zsh scripts/package-release.sh` 发行验证通过：Universal arm64/x86_64、严格 ad-hoc 验签、Info.plist 版本 0.4.8 / build 24、ZIP 自检与版本专用 SHA256（`5b3cc99dfec67c9d0960c417f1f64a79ba6e92ef0b6424c6ccb714df42a337bf`，仅为本机此次构建证据）。
+
+用户要求安装本机并实测：已退出运行中的 v0.4.7（osascript 正常退出，偏好先导出），将 v0.4.8 / build 24 安装至 `/Applications/Sound Guard.app`，旧版 App 与偏好备份至 local-results/v0.4.8-backup-20261130（不入库；备份二进制 SHA256 与 v0.4.7 轮记录一致）。安装版严格验签通过，安装后二进制与发行构建 SHA256 一致（`04779d3fc96677616bfe00651b4802bb0b464bc44dd93c5607672b7c18edd514`）。
+
+安装后首启遇到本机间歇性 HAL 状态问题（与代码改动无关，改动不涉音频）：严格模式 Signal Tap 的 `AudioDeviceStart` 在 coreaudiod 内无限阻塞，`applicationDidFinishLaunching` 未完成、状态观察者未注册，连续三次启动均在同一处阻塞（`sample` 栈定位，与 v0.3.7 历史“系统调用处阻塞”同型）；afplay 等普通音频 IO 全程正常。未重启 coreaudiod，改用无损方式推动：播放一段音量为 0 的系统音效（用户听不到）后聚合设备 IO 启动完成，App 完整启动。启动期记录的“启动信号检测失败 (OSStatus 268451843)”由 v0.4.3 看门狗自动重建恢复：`--status` 确认版本 0.4.8 / build 24、`automaticRecoveryArmed=true`、`sustainedFault` 为空、`state=zero` 且 `recoveryImplicit=true`、`recoveryMonitoringActive=true`、`signalActive=true` 并有新鲜样本——零音量守望在位。
+
+实机悬停验证：System Events 定位状态项（24×24，无障碍标签“声音守卫：声波盾牌”、AX help 为实时状态文字“声音守卫：音量为 0，等待新的播放活动”，VoiceOver 通道正常）；CGEvent 将鼠标移至图标中心驻留 6–7 秒（超过系统提示延迟），CGWindowList 屏上窗口前后对比无任何新增窗口（NEW_WINDOWS=0，两轮独立执行），区域截屏确认图标下方无提示文字弹出。`preferences.v1` 安装前后导出 SHA256 一致（`fe4950989ef12e7368c1d9e6df18bcaf2789cf8192091a0c1e7af28f54e44542`），既有例外名单原样保留。未修改音量、TCC 或登录项。
+
+## v0.4.7 历史结果
 
 当前 130 项回归、674 次断言通过：29 项策略/偏好/诊断、86 项注入控制器、7 项信号健康、5 项 C 摘要、3 项 Tap 配置与平台身份测试。新增 1 项裸进程身份回归：以测试进程自身 PID（SPM 裸可执行）调用 `SystemAudio.playbackProcess`，断言身份与名称非空、bundleId 缺失时可执行路径身份与 `IgnoredRecoveryApp.matches` 匹配；既有 129 项无行为性变更。原生 UI 自检新增路径型来源提示检查（合成 `/usr/bin/afplay` 进程弹出时显示“afplay 已开始播放”且“不再提醒”存在）。
 

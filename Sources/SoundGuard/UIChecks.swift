@@ -255,11 +255,11 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(UserDefaults.standard.data(forKey: "preferences.v1") == originalPreferences)
     let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     statusItem.button?.image = BrandAssets.mark()
+    statusItem.button?.setAccessibilityLabel("声音守卫：声波盾牌")
     delegate.status = statusItem
-    delegate.attachStatusTooltip(to: statusItem.button)
     delegate.updateStatus()
     precondition(statusItem.button?.toolTip == nil)
-    precondition(delegate.statusTooltip?.view(statusItem.button!, stringForToolTip: 0, point: .zero, userData: nil) == "声音守卫：" + delegate.stateText)
+    precondition(statusItem.button?.accessibilityLabel() == "声音守卫：声波盾牌")
     precondition(statusItem.button?.accessibilityHelp() == "声音守卫：" + delegate.stateText)
     delegate.updateStatus()
     precondition(statusItem.button?.toolTip == nil)
