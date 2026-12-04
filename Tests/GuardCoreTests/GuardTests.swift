@@ -277,6 +277,7 @@ private final class FakeAudio: AudioService {
     var sources: [PlaybackProcess] = []
     var writes = 0
     var restoreWrites = 0
+    var volumeWrites = 0
     var reads = 0
     var failRead = false, failMonitor = false, failZeroMonitor = false, failWrite = false, failStart = false, failPlayback = false
     var starts = 0, stops = 0
@@ -312,6 +313,17 @@ private final class FakeAudio: AudioService {
         if failPostZeroRead { failRead = true }
         return VolumeSnapshot(values: [expected.volume])
     }
+    func setOutputVolume(_ expected: OutputDevice, percent: Int) throws -> OutputDevice {
+        guard let device, device.id == expected.id, device.selectionID == expected.selectionID else {
+            throw GuardError("route changed")
+        }
+        if failWrite { throw GuardError("volume write") }
+        let updated = speaker(Float(percent) / 100, id: device.id, uid: device.uid, route: device.route,
+                              builtIn: device.builtInSpeaker, muted: device.muted)
+        volumeWrites += 1
+        self.device = updated
+        return updated
+    }
     func restore(_ expectedZero: OutputDevice, snapshot: VolumeSnapshot) throws {
         if let restoreFailure { throw restoreFailure }
         if failRestore { throw GuardError("restore write", retryable: transient) }
@@ -337,6 +349,48 @@ final class ControllerTests: XCTestCase {
         controller = GuardController(audio: audio, scheduler: scheduler, now: { [unowned self] in self.time })
     }
     override func tearDown() { controller.stop(); controller = nil }
+    func testMenuVolumeWorksFromZeroAndManualZeroSuppressesRecovery() throws {
+        var p = Preferences()
+        p.recoveryPromptEnabled = true
+        controller.configure(p)
+        audio.device = speaker(0)
+        controller.start()
+        XCTAssertTrue(controller.recoveryContextRetained)
+        guard let zero = controller.device else { throw GuardError("missing zero device") }
+        try controller.adjustOutputVolume(for: zero, percent: 41)
+        XCTAssertEqual(controller.device?.volume, 0.41)
+        XCTAssertFalse(controller.recoveryContextRetained)
+        guard let raised = controller.device else { throw GuardError("missing raised device") }
+        try controller.adjustOutputVolume(for: raised, percent: 0)
+        XCTAssertEqual(controller.device?.volume, 0)
+        XCTAssertTrue(controller.zeroWatchSuppressed)
+        XCTAssertFalse(controller.recoveryContextRetained)
+    }
+
+    func testMenuVolumePreservesMuteOnExcludedDeviceAndRejectsStaleRoute() throws {
+        audio.device = speaker(0.33, builtIn: false, muted: true)
+        controller.start()
+        XCTAssertEqual(controller.state, .excluded)
+        guard let device = controller.device else { throw GuardError("missing excluded device") }
+        try controller.adjustOutputVolume(for: device, percent: 65)
+        XCTAssertEqual(controller.device?.volume, 0.65)
+        XCTAssertTrue(controller.device?.muted == true)
+        audio.device = speaker(0.5, route: "new", builtIn: false)
+        do {
+            try controller.adjustOutputVolume(for: device, percent: 80)
+            XCTAssertTrue(false)
+        } catch { XCTAssertEqual(error.localizedDescription, "route changed") }
+        XCTAssertEqual(audio.volumeWrites, 1)
+        XCTAssertEqual(controller.device?.volume, 0.5)
+    }
+
+    func testMenuVolumeChannelScaling() throws {
+        let values = VolumeSnapshot(values: [0.8, 0.4])
+        XCTAssertEqual(try values.adjusting(toPercent: 60).values, [0.6, 0.3])
+        XCTAssertEqual(try values.adjusting(toPercent: 0).values, [0, 0])
+        XCTAssertEqual(try VolumeSnapshot(values: [0, 0]).adjusting(toPercent: 35).values, [0.35, 0.35])
+        XCTAssertNil(try? values.adjusting(toPercent: 101))
+    }
     private func completeRecoveryConfirmation() {
         guard let deadline = scheduler.deadline, let action = scheduler.action else {
             XCTAssertTrue(false); return
@@ -1279,6 +1333,9 @@ let suites: [(XCTestCase, [(String, () throws -> Void)])] = [
         ("invalid volume", policyTests.testInvalidVolumeCannotTrigger)
     ]),
     (controllerTests, [
+        ("menu volume and manual zero", controllerTests.testMenuVolumeWorksFromZeroAndManualZeroSuppressesRecovery),
+        ("menu volume mute and route", controllerTests.testMenuVolumePreservesMuteOnExcludedDeviceAndRejectsStaleRoute),
+        ("menu volume channel scaling", controllerTests.testMenuVolumeChannelScaling),
         ("zero cancellation reconciliation", controllerTests.testZeroCancellationReconcilesWithoutFaultLatch),
         ("zero preflight read retry", controllerTests.testZeroPreflightReadCanRetryWithoutWriteLatch),
         ("manual zero read and exclusion", controllerTests.testManualZeroReadFailureRetriesAndExcludedDoesNotLatch),

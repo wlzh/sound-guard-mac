@@ -159,28 +159,22 @@ enum UI {
         }
         return button
     }
-    static func menuHeader(headline: String, detail: String, volume: String? = nil) -> NSView {
-        let header = NSView(frame: NSRect(x: 0, y: 0, width: 316, height: 72))
+    static func menuHeader(headline: String, detail: String) -> MenuHeaderView {
+        let title = label(headline, size: 14, weight: .medium)
+        let info = label(detail, size: 12, color: .secondaryLabelColor)
+        let header = MenuHeaderView(title: title, detail: info)
         header.widthAnchor.constraint(equalToConstant: 316).isActive = true
         header.heightAnchor.constraint(equalToConstant: 72).isActive = true
         let name = stack([image(BrandAssets.mark(size: 14), size: 14), label("声音守卫", size: 12, weight: .medium, color: .secondaryLabelColor)], vertical: false, spacing: 6)
-        let title = label(headline, size: 14, weight: .medium)
-        let info = label(detail, size: 12, color: .secondaryLabelColor)
-        let value = label(volume ?? "", size: 12, color: .secondaryLabelColor)
-        value.alignment = .right
-        value.widthAnchor.constraint(equalToConstant: volume == nil ? 0 : 42).isActive = true
         name.widthAnchor.constraint(equalToConstant: 110).isActive = true
         name.detachesHiddenViews = false
-        value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        value.setContentCompressionResistancePriority(.required, for: .horizontal)
         for field in [title, info] {
             field.maximumNumberOfLines = 1; field.lineBreakMode = .byTruncatingTail
             field.toolTip = field.stringValue
             field.setAccessibilityLabel(field.stringValue)
             field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        value.setAccessibilityLabel(volume.map { "输出音量 " + $0 } ?? "")
-        for view in [name, title, info, value] {
+        for view in [name, title, info] {
             view.translatesAutoresizingMaskIntoConstraints = false; header.addSubview(view)
         }
         NSLayoutConstraint.activate([
@@ -191,10 +185,23 @@ enum UI {
             title.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14),
             info.leadingAnchor.constraint(equalTo: name.leadingAnchor),
             info.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 5),
-            value.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14),
-            value.firstBaselineAnchor.constraint(equalTo: info.firstBaselineAnchor),
-            info.trailingAnchor.constraint(equalTo: value.leadingAnchor, constant: -12)
+            info.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14)
         ])
         return header
+    }
+}
+
+final class MenuHeaderView: NSView {
+    private let title: NSTextField
+    private let detail: NSTextField
+    init(title: NSTextField, detail: NSTextField) {
+        self.title = title; self.detail = detail
+        super.init(frame: NSRect(x: 0, y: 0, width: 316, height: 72))
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func update(headline: String, detail: String) {
+        for (field, text) in [(title, headline), (self.detail, detail)] where field.stringValue != text {
+            field.stringValue = text; field.toolTip = text; field.setAccessibilityLabel(text)
+        }
     }
 }

@@ -55,6 +55,19 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(menu.items.contains { $0.title == "立即归零" && !$0.isEnabled })
     precondition(menu.items.contains { $0.title == "保护设备…" && $0.action == #selector(AppDelegate.showDeviceSettings) })
     precondition(menu.items.first?.view != nil)
+    let volume = menu.items[1].view as! MenuVolumeView
+    precondition(volume.slider.isEnabled && volume.slider.isContinuous && volume.slider.doubleValue == 0)
+    precondition(volume.slider.minValue == 0 && volume.slider.maxValue == 100 && volume.value.stringValue == "0%")
+    let nonZero = OutputDevice(id: builtIn.id, uid: builtIn.uid, name: builtIn.name, builtInSpeaker: true, volume: 0.29)
+    delegate.previewCurrent = nonZero; delegate.previewState = .playing; delegate.updateStatus()
+    precondition(volume.slider.doubleValue == 29 && volume.value.stringValue == "29%")
+    precondition(menu.items.contains { $0.title == "立即归零" && $0.isEnabled })
+    delegate.previewCurrent = muted; delegate.previewState = .muted; delegate.updateStatus()
+    precondition(volume.slider.doubleValue == 30 && volume.value.stringValue == "已静音 · 30%")
+    delegate.previewCurrent = headphones; delegate.previewState = .excluded; delegate.updateStatus()
+    precondition(!volume.slider.isEnabled && volume.value.stringValue == "设备已切换，请重新打开菜单")
+    delegate.previewCurrent = builtIn; delegate.previewState = .zero
+    delegate.menuWillOpen(menu)
     precondition(menu.items.first { $0.title == "帮助与开源" }?.submenu?.items.contains {
         $0.title == "显示诊断文件…" && $0.action == #selector(AppDelegate.revealDiagnostics)
     } == true)
@@ -63,6 +76,13 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(retryingMenu.items.contains { $0.title == "重新核对" && !$0.isEnabled })
     precondition(retryingMenu.items.contains { $0.title == "立即归零" && !$0.isEnabled })
     delegate.menuDidClose(retryingMenu); delegate.previewState = .zero
+    let unsupportedMenu = NSMenu()
+    delegate.previewCurrent = delegate.previewDevices?.last; delegate.previewState = .unsupported
+    delegate.menuWillOpen(unsupportedMenu)
+    let unsupportedVolume = unsupportedMenu.items[1].view as! MenuVolumeView
+    precondition(unsupportedVolume.slider.isHidden && unsupportedVolume.value.stringValue == "此设备不支持调节")
+    delegate.menuDidClose(unsupportedMenu)
+    delegate.previewCurrent = builtIn; delegate.previewState = .zero
     func render(_ view: NSView?, name: String) throws {
         guard let directory = outputDirectory, let view else { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -93,11 +113,20 @@ func runUIChecks(outputDirectory: URL?) throws {
     delegate.applyRecoveryConfirmationDuration()
     precondition(delegate.controller.preferences.recoveryPlaybackConfirmationMilliseconds == 750)
     try render(delegate.about?.contentView, name: "about")
-    let preview = NativeSurface(frame: NSRect(x: 0, y: 0, width: 316, height: 366))
+    let preview = NativeSurface(frame: NSRect(x: 0, y: 0, width: 316, height: 450))
     let rows = NSStackView(); rows.orientation = .vertical; rows.alignment = .leading; rows.spacing = 2
     for entry in menu.items {
-        if entry.view != nil {
-            let view = UI.menuHeader(headline: "音量已归零", detail: "内建扬声器", volume: "0%")
+        let customView: NSView?
+        if entry.view is MenuHeaderView {
+            customView = UI.menuHeader(headline: "音量已归零", detail: "内建扬声器")
+        } else if entry.view is MenuVolumeView {
+            let row = MenuVolumeView(device: builtIn, target: nil, action: nil)
+            row.update(device: builtIn, state: .zero)
+            customView = row
+        } else {
+            customView = nil
+        }
+        if let view = customView {
             view.translatesAutoresizingMaskIntoConstraints = false
             rows.addArrangedSubview(view)
         }
@@ -117,7 +146,7 @@ func runUIChecks(outputDirectory: URL?) throws {
     for (appearance, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
         let surface = NativeSurface(frame: NSRect(x: 0, y: 0, width: 316, height: 72))
         surface.appearance = NSAppearance(named: appearance)
-        let header = UI.menuHeader(headline: "音量已归零", detail: "MacBook Pro扬声器", volume: "0%")
+        let header = UI.menuHeader(headline: "音量已归零", detail: "MacBook Pro扬声器")
         UI.pin(header, in: surface, padding: 0); surface.layoutSubtreeIfNeeded()
         let brand = header.subviews.compactMap { $0 as? NSStackView }.first!
         let brandText = brand.arrangedSubviews.compactMap { $0 as? NSTextField }.first!
@@ -126,8 +155,15 @@ func runUIChecks(outputDirectory: URL?) throws {
         let deviceLabel = fields.first { $0.stringValue == "MacBook Pro扬声器" }!
         let bottomGap = deviceLabel.alignmentRect(forFrame: deviceLabel.frame).minY
         precondition(bottomGap >= 0 && bottomGap <= 8)
-        precondition(fields.contains { $0.stringValue == "0%" && $0.alignment == .right && abs($0.alignmentRect(forFrame: $0.frame).maxX - 302) < 1 })
         try render(surface, name: "menu-header-" + suffix)
+        let volumeSurface = NativeSurface(frame: NSRect(x: 0, y: 0, width: 316, height: 53))
+        volumeSurface.appearance = surface.appearance
+        let row = MenuVolumeView(device: nonZero, target: nil, action: nil)
+        row.update(device: nonZero, state: .playing)
+        UI.pin(row, in: volumeSurface, padding: 0); volumeSurface.layoutSubtreeIfNeeded()
+        precondition(row.slider.frame.width > 270 && row.bounds.contains(row.slider.frame))
+        precondition(row.value.frame.width >= row.value.fittingSize.width && row.bounds.contains(row.value.frame))
+        try render(volumeSurface, name: "menu-volume-" + suffix)
     }
     let longName = String(repeating: "很长的输出设备名称", count: 12)
     let compact = UI.menuHeader(headline: "保护需要检查", detail: longName)

@@ -1,8 +1,8 @@
 import Foundation
 
 public enum AppVersion {
-    public static let current = "0.4.9"
-    public static let build = "25"
+    public static let current = "0.4.10"
+    public static let build = "26"
 }
 
 public struct Preferences: Codable, Equatable {
@@ -150,8 +150,16 @@ public struct VolumeSnapshot: Equatable {
               displayVolume > 0 else { throw GuardError("原音量记录无效") }
         guard let percent else { return self }
         guard (1...100).contains(percent) else { throw GuardError("恢复音量必须为 1–100%") }
+        return try adjusting(toPercent: percent)
+    }
+    public func adjusting(toPercent percent: Int) throws -> VolumeSnapshot {
+        guard (0...100).contains(percent),
+              !values.isEmpty, values.allSatisfy({ $0.isFinite && (0...1).contains($0) }) else {
+            throw GuardError("音量目标或通道无效")
+        }
         let target = Float(percent) / 100
-        return VolumeSnapshot(values: values.map { ($0 / displayVolume) * target })
+        let peak = displayVolume
+        return VolumeSnapshot(values: values.map { peak > 0 ? ($0 / peak) * target : target })
     }
 }
 public struct RecoveryPrompt: Equatable {

@@ -252,6 +252,32 @@ public final class SystemAudio: AudioService {
         }
         return snapshot
     }
+    public func setOutputVolume(_ expected: OutputDevice, percent: Int) throws -> OutputDevice {
+        let routeChanged = GuardError("输出设备或路由已变化，未继续调节音量")
+        func matches(_ device: OutputDevice) -> Bool {
+            device.id == expected.id && device.selectionID == expected.selectionID && device.controllable
+        }
+        guard let current = try currentDevice(), matches(current) else { throw routeChanged }
+        let controls = try controls(current.id)
+        let previous = VolumeSnapshot(values: try controls.map { try $0.scalar(Float32(0)) })
+        let target = try previous.adjusting(toPercent: percent)
+        guard let ready = try currentDevice(), matches(ready),
+              try self.controls(ready.id) == controls else { throw routeChanged }
+        guard try controls.map({ try $0.scalar(Float32(0)) }) == previous.values else {
+            throw GuardError("系统音量已变化，请重试")
+        }
+        do {
+            for (control, values) in zip(controls, zip(previous.values, target.values)) where values.0 != values.1 {
+                try control.write(values.1, operation: "调节音量")
+            }
+        } catch {
+            // A later input or a disconnected route must never trigger an automatic corrective write.
+            throw GuardError(error.localizedDescription + "；请检查实际系统音量")
+        }
+        guard let verified = try currentDevice(), matches(verified) else { throw routeChanged }
+        // Some hardware quantizes the requested level; the UI must show the actual readback.
+        return verified
+    }
     public func restore(_ expectedZero: OutputDevice, snapshot: VolumeSnapshot) throws {
         let (current, controls) = try preflight { () -> (OutputDevice, [Property]) in
             guard !snapshot.values.isEmpty, snapshot.displayVolume > 0,

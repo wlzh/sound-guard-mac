@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     lazy var controller = GuardController(audio: audio, scheduler: DeadlineScheduler(),
         preferences: Preferences.decode(defaults.data(forKey: "preferences.v1")))
     var status: NSStatusItem!
+    weak var openStatusMenu: NSMenu?
     var settings: NSWindow?
     var about: NSWindow?
     var minutesField: NSTextField?
@@ -119,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         } catch { /* On-demand diagnostics must never affect protection. */ }
     }
     func updateStatus() {
+        updateOpenStatusMenu()
         if let button = status?.button {
             let volume = StatusVolume(device: displayDevice, state: displayState)
             if button.image !== volume.image {

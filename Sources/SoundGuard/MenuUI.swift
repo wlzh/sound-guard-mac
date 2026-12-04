@@ -2,28 +2,30 @@ import AppKit
 import GuardCore
 
 extension AppDelegate {
-    func menuWillOpen(_ menu: NSMenu) {
-        menu.removeAllItems(); menu.autoenablesItems = false
-        let header = NSMenuItem(); header.isEnabled = false
-        let device = displayDevice
-        var detail = device?.name ?? "连接输出设备后自动核对"
-        var volume = device.flatMap { $0.controllable && $0.volume.isFinite ? "\(Int(max(0, min(1, $0.volume)) * 100))%" : nil }
+    private var menuStatus: (headline: String, detail: String) {
+        var detail = displayDevice?.name ?? "连接输出设备后自动核对"
         if case .fault(let message) = displayState {
             detail = message + (controller.automaticRecoveryArmed ? "；将自动重试" : "")
-            volume = nil
         }
         if case .retrying = displayState {
             detail = controller.automaticRetryPending
                 ? "检测暂时中断，自动重试第 \(max(1, controller.automaticRetryCount)) 次"
                 : "等待系统音频资源释放"
-            volume = nil
         }
-        header.view = UI.menuHeader(headline: GuardPresentation.headline(displayState, now: ProcessInfo.processInfo.systemUptime), detail: detail, volume: volume)
-        menu.addItem(header); menu.addItem(.separator())
+        return (GuardPresentation.headline(displayState, now: ProcessInfo.processInfo.systemUptime), detail)
+    }
+    func menuWillOpen(_ menu: NSMenu) {
+        if previewState == nil { controller.refresh() }
+        menu.removeAllItems(); menu.autoenablesItems = false
+        let header = NSMenuItem(); header.isEnabled = false
+        let (headline, detail) = menuStatus
+        header.view = UI.menuHeader(headline: headline, detail: detail)
+        let volume = NSMenuItem()
+        let volumeView = MenuVolumeView(device: displayDevice, target: self, action: #selector(adjustMenuVolume(_:)))
+        volume.view = volumeView
+        menu.addItem(header); menu.addItem(volume); menu.addItem(.separator())
         item("自动保护", #selector(toggleEnabled), in: menu).state = controller.preferences.enabled ? .on : .off
-        let zero = item("立即归零", #selector(zeroNow), in: menu)
-        zero.isEnabled = displayState != .retrying && displayState != .sleeping &&
-            (device.map { controller.preferences.includes($0) && $0.controllable && $0.volume > 0 } ?? false)
+        item("立即归零", #selector(zeroNow), in: menu)
         let delay = NSMenuItem(title: "空闲时长：\(controller.preferences.minutes) 分钟", action: nil, keyEquivalent: "")
         let options = NSMenu(); options.autoenablesItems = false
         for minutes in [1, 3, 5, 10, 15, 30, 60, 120] {
@@ -49,8 +51,30 @@ extension AppDelegate {
         item("GitHub 源代码", #selector(openRepository), in: links)
         help.submenu = links; menu.addItem(help)
         menu.addItem(.separator()); item("退出声音守卫", #selector(quit), in: menu, key: "q")
+        openStatusMenu = menu
+        updateOpenStatusMenu()
     }
-    func menuDidClose(_ menu: NSMenu) { menu.items.first?.view = nil }
+    func menuDidClose(_ menu: NSMenu) {
+        if openStatusMenu === menu { openStatusMenu = nil }
+        for item in menu.items { item.view = nil }
+    }
+    func updateOpenStatusMenu() {
+        guard let menu = openStatusMenu else { return }
+        let (headline, detail) = menuStatus
+        (menu.items.first?.view as? MenuHeaderView)?.update(headline: headline, detail: detail)
+        (menu.items.dropFirst().first?.view as? MenuVolumeView)?.update(device: displayDevice, state: displayState)
+        menu.items.first { $0.action == #selector(zeroNow) }?.isEnabled =
+            displayState != .retrying && displayState != .sleeping &&
+            (displayDevice.map { controller.preferences.includes($0) && $0.controllable && $0.volume > 0 } ?? false)
+    }
+    @objc private func adjustMenuVolume(_ sender: NSSlider) {
+        guard let view = sender.superview as? MenuVolumeView, sender.isEnabled,
+              let device = displayDevice, view.matches(device) else { return }
+        let percent = Int(sender.doubleValue.rounded())
+        guard percent != MenuVolumeView.percent(device.volume) else { return }
+        do { try controller.adjustOutputVolume(for: device, percent: percent) }
+        catch { view.showWriteFailure(error.localizedDescription) }
+    }
     @discardableResult func item(_ title: String, _ action: Selector, in menu: NSMenu, key: String = "") -> NSMenuItem {
         let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
         entry.target = self; menu.addItem(entry); return entry
@@ -71,5 +95,81 @@ extension AppDelegate {
     @objc func openReleases() { NSWorkspace.shared.open(URL(string: repository + "/releases")!) }
     @objc func revealDiagnostics() {
         NSWorkspace.shared.activateFileViewerSelecting([statusDirectory.appendingPathComponent("diagnostics.json")])
+    }
+}
+
+final class MenuVolumeView: NSView {
+    let slider: NSSlider
+    let value = NSTextField(labelWithString: "")
+    private let initialDevice: OutputDevice?
+    private var blocked = false
+
+    init(device: OutputDevice?, target: AnyObject?, action: Selector?) {
+        initialDevice = device
+        slider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: target, action: action)
+        super.init(frame: NSRect(x: 0, y: 0, width: 316, height: 53))
+        widthAnchor.constraint(equalToConstant: 316).isActive = true
+        heightAnchor.constraint(equalToConstant: 53).isActive = true
+        let label = UI.label("系统音量", size: 13, weight: .medium)
+        value.alignment = .right
+        value.textColor = .secondaryLabelColor
+        value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        slider.isContinuous = true
+        slider.setAccessibilityLabel("系统音量")
+        for view in [label, value, slider] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            value.firstBaselineAnchor.constraint(equalTo: label.firstBaselineAnchor),
+            value.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            value.widthAnchor.constraint(equalToConstant: 174),
+            slider.leadingAnchor.constraint(equalTo: label.leadingAnchor),
+            slider.trailingAnchor.constraint(equalTo: value.trailingAnchor),
+            slider.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 4)
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    static func percent(_ volume: Float) -> Int {
+        guard volume.isFinite, volume > 0 else { return 0 }
+        return max(1, Int((min(1, volume) * 100).rounded()))
+    }
+    func matches(_ device: OutputDevice) -> Bool {
+        device.id == initialDevice?.id && device.selectionID == initialDevice?.selectionID
+    }
+    func update(device: OutputDevice?, state: GuardState) {
+        guard !blocked else { return }
+        if let device, !matches(device), initialDevice != nil {
+            showUnavailable("设备已切换，请重新打开菜单")
+            blocked = true
+            return
+        }
+        if state == .retrying || state == .sleeping {
+            showUnavailable("暂不可调节"); return
+        }
+        if case .fault = state { showUnavailable("暂不可调节"); return }
+        guard let device else { showUnavailable("无可用输出"); return }
+        guard device.controllable, device.volume.isFinite else { showUnavailable("此设备不支持调节"); return }
+        guard matches(device) else { showUnavailable("请重新打开菜单"); return }
+        let percent = Self.percent(device.volume)
+        slider.isEnabled = true
+        slider.isHidden = false
+        if Int(slider.doubleValue.rounded()) != percent { slider.doubleValue = Double(percent) }
+        value.stringValue = device.muted ? "已静音 · \(percent)%" : "\(percent)%"
+        slider.setAccessibilityValueDescription(value.stringValue)
+        slider.toolTip = device.muted ? "调节音量不会解除系统静音" : nil
+    }
+    func showWriteFailure(_ message: String) {
+        blocked = true
+        showUnavailable("未能调节，请重新打开菜单")
+        value.toolTip = message
+    }
+    private func showUnavailable(_ message: String) {
+        slider.isEnabled = false
+        slider.isHidden = true
+        value.stringValue = message
     }
 }

@@ -12,6 +12,7 @@ public protocol AudioService: AnyObject {
     func playingProcesses(for device: OutputDevice) throws -> [PlaybackProcess]
     func volumeSnapshot(for device: OutputDevice) throws -> VolumeSnapshot
     func zero(_ expected: OutputDevice) throws -> VolumeSnapshot
+    func setOutputVolume(_ expected: OutputDevice, percent: Int) throws -> OutputDevice
     func restore(_ expectedZero: OutputDevice, snapshot: VolumeSnapshot) throws
 }
 
@@ -342,6 +343,23 @@ public final class GuardController {
             silencedZeroKey = current.selectionID
             refresh()
         } catch { fail(error) }
+    }
+    public func adjustOutputVolume(for expected: OutputDevice, percent: Int) throws {
+        guard running, !sleeping, !retryPending, writeFault == nil, detectionFault == nil,
+              expected.controllable, (0...100).contains(percent) else {
+            throw GuardError("当前无法调节系统音量")
+        }
+        defer { refresh() }
+        let updated = try audio.setOutputVolume(expected, percent: percent)
+        if updated.volume != expected.volume {
+            if updated.volume == 0 {
+                silencedZeroKey = updated.selectionID
+                recovery = nil; recoveryMonitoringActive = false
+                recoveryEndReason = "已手动调为零音量"
+            }
+            lastAction = "已手动调节系统音量"
+            policy.reset()
+        }
     }
     public func restoreVolume(for promptID: UUID, targetPercent: Int? = nil) throws {
         guard running, !sleeping, !retryPending, preferences.enabled, preferences.recoveryPromptEnabled,
