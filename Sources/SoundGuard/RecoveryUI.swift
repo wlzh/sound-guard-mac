@@ -147,6 +147,8 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
             backing: .buffered, defer: false)
         panel.title = "声音守卫"; panel.titleVisibility = .hidden; panel.titlebarAppearsTransparent = true
         panel.isFloatingPanel = true; panel.becomesKeyOnlyIfNeeded = true; panel.level = .floating
+        // 标题栏不可见，允许按住任意空白背景拖动弹窗（滑块、按钮等控件仍正常接收事件）。
+        panel.isMovableByWindowBackground = true
         panel.collectionBehavior = [.moveToActiveSpace, .transient]
         panel.isReleasedWhenClosed = false; panel.delegate = self
         if let closeButton = panel.standardWindowButton(.closeButton) {
