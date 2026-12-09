@@ -183,6 +183,8 @@ func runUIChecks(outputDirectory: URL?) throws {
     let recoveryPanel = delegate.recoveryPresenter.currentPanel!
     recoveryPanel.appearance = NSAppearance(named: .aqua); recoveryPanel.contentView?.layoutSubtreeIfNeeded()
     precondition(recoveryPanel.styleMask.contains(.nonactivatingPanel) && recoveryPanel.level == .floating)
+    precondition(recoveryPanel.isMovableByWindowBackground && recoveryPanel.isMovable)
+    precondition((recoveryPanel.contentView as? NativeSurface)?.mouseDownCanMoveWindow == true)
     precondition(recoveryPanel.frame.size == NSSize(width: 420, height: 350))
     let closeButton = recoveryPanel.standardWindowButton(.closeButton)!
     precondition(closeButton.toolTip == "暂时关闭；下次播放仍会提醒")

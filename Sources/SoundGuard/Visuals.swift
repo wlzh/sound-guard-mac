@@ -58,6 +58,8 @@ enum BrandAssets {
 final class NativeSurface: NSView {
     var color: NSColor = .windowBackgroundColor
     override var isOpaque: Bool { true }
+    /// 不透明视图默认不可拖动窗口背景；重写让开启 isMovableByWindowBackground 的窗口（恢复提示）能从边距拖动。
+    override var mouseDownCanMoveWindow: Bool { true }
     override func draw(_ dirtyRect: NSRect) { color.setFill(); bounds.fill() }
 }
 
