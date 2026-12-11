@@ -72,19 +72,23 @@ func check(_ status: OSStatus, _ operation: String) throws {
 }
 
 final class Listeners {
-    private var blocks: [Property: AudioObjectPropertyListenerBlock] = [:]
+    private var blocks: [Property: (UUID, AudioObjectPropertyListenerBlock)] = [:]
     var count: Int { blocks.count }
-    func replace(_ properties: Set<Property>, changed: @escaping () -> Void) throws {
+    func replace(_ properties: Set<Property>, changed: @escaping (Property) -> Void) throws {
         for key in Set(blocks.keys).subtracting(properties) { remove(key) }
         for key in properties where blocks[key] == nil {
-            let block: AudioObjectPropertyListenerBlock = { _, _ in changed() }
+            let token = UUID()
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                guard self?.blocks[key]?.0 == token else { return }
+                changed(key)
+            }
             var a = key.address
             try check(AudioObjectAddPropertyListenerBlock(key.object, &a, .main, block), "注册系统通知")
-            blocks[key] = block
+            blocks[key] = (token, block)
         }
     }
     private func remove(_ key: Property) {
-        guard let block = blocks.removeValue(forKey: key) else { return }
+        guard let (_, block) = blocks.removeValue(forKey: key) else { return }
         var a = key.address
         AudioObjectRemovePropertyListenerBlock(key.object, &a, .main, block)
     }

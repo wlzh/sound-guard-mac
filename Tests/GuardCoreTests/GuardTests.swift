@@ -270,8 +270,15 @@ final class PolicyTests: XCTestCase {
 
 private final class FakeAudio: AudioService {
     var onChange: (() -> Void)?
+    var onSignalCheck: (() -> Void)?
+    var signalRunID: UInt64 = 0
+    var sourceWatchAvailable = true
+    var sourceStampChanged = false
+    var sourceReads = 0
+    var failSourceRead = false
     var device: OutputDevice? = speaker()
     var activity: Playback = .idle
+    var nextActivity: Playback?
     var monitored: OutputDevice?
     var signal = false
     var sources: [PlaybackProcess] = []
@@ -297,9 +304,17 @@ private final class FakeAudio: AudioService {
     }
     func playback(for device: OutputDevice, signal: Bool) throws -> Playback {
         if failPlayback { throw GuardError("playback", retryable: transient) }
+        if let nextActivity { self.nextActivity = nil; return nextActivity }
         return activity
     }
-    func playingProcesses(for device: OutputDevice) throws -> [PlaybackProcess] { sources }
+    func watchSignalSources(_ enabled: Bool) -> Bool { !enabled || sourceWatchAvailable }
+    func signalSourcesMayHaveChanged(for device: OutputDevice) -> Bool { sourceStampChanged }
+    func playingProcesses(for device: OutputDevice) throws -> [PlaybackProcess] {
+        sourceReads += 1
+        if failSourceRead { throw GuardError("source") }
+        sourceStampChanged = false
+        return sources
+    }
     func volumeSnapshot(for device: OutputDevice) throws -> VolumeSnapshot {
         if failSnapshot { throw GuardError("snapshot") }
         return VolumeSnapshot(values: [device.volume])
@@ -1048,6 +1063,120 @@ final class ControllerTests: XCTestCase {
         audio.sources = []; audio.onChange?(); audio.sources = [PlaybackProcess(pid: 2)]; audio.onChange?()
         XCTAssertEqual(prompts.count, 1)
     }
+    private func startStrictZeroWatch(ignored: [IgnoredRecoveryApp] = []) {
+        var p = Preferences()
+        p.recoveryPromptEnabled = true; p.detectSilentStream = true; p.ignoredRecoveryApps = ignored
+        controller.configure(p); audio.device = speaker(0); controller.start()
+    }
+    func testPCMSilenceKeepsTheHotPathLocal() {
+        startStrictZeroWatch()
+        let reads = audio.reads
+        let fullChecks = controller.fullCheckCount
+        var updates = 0
+        controller.onUpdate = { updates += 1 }
+        audio.sources = [PlaybackProcess(pid: 1)]
+        for _ in 0..<30 { time += 0.5; audio.onSignalCheck?() }
+        XCTAssertEqual(controller.signalCheckCount, 30)
+        XCTAssertEqual(controller.fullCheckCount, fullChecks)
+        XCTAssertEqual(audio.reads, reads)
+        XCTAssertEqual(audio.sourceReads, 0)
+        XCTAssertEqual(updates, 0)
+        XCTAssertFalse(controller.recoveryConfirmationActive)
+        controller.heartbeat()
+        XCTAssertEqual(audio.reads, reads + 1)
+    }
+    func testPCMConfirmsRepeatedInStreamTransitions() {
+        startStrictZeroWatch()
+        var prompts = 0
+        controller.onRecoveryPrompt = { _ in prompts += 1 }
+        audio.sources = [PlaybackProcess(pid: 1)]
+        for trial in 1...30 {
+            time += 0.5; audio.activity = .playing; audio.onSignalCheck?()
+            let deadline = time + 2
+            XCTAssertEqual(scheduler.deadline, deadline)
+            let reads = audio.sourceReads
+            time += 0.5; audio.onSignalCheck?()
+            XCTAssertEqual(audio.sourceReads, reads)
+            time = deadline; scheduler.action?()
+            XCTAssertEqual(prompts, trial)
+            time += 0.5; audio.activity = .idle; audio.onSignalCheck?()
+        }
+        XCTAssertEqual(audio.restoreWrites, 0)
+    }
+    func testPCMSourceChangeFromAllIgnoredToMixedWithoutHalEvent() {
+        let ignore = IgnoredRecoveryApp(bundleIdentifier: "demo.ignore", name: "Ignored")
+        let ignored = PlaybackProcess(pid: 10, bundleIdentifier: "demo.ignore")
+        let eligible = PlaybackProcess(pid: 11, bundleIdentifier: "demo.eligible")
+        startStrictZeroWatch(ignored: [ignore])
+        var prompts: [RecoveryPrompt] = []
+        controller.onRecoveryPrompt = { prompts.append($0) }
+        audio.sources = [ignored]; audio.activity = .playing; audio.onSignalCheck?()
+        XCTAssertNil(scheduler.deadline)
+        let reads = audio.sourceReads
+        time = 0.5; audio.onSignalCheck?()
+        XCTAssertEqual(audio.sourceReads, reads)
+        time = 1; audio.sources = [ignored, eligible]; audio.sourceStampChanged = true; audio.onSignalCheck?()
+        XCTAssertEqual(scheduler.deadline, 3)
+        time = 3; scheduler.action?()
+        XCTAssertEqual(prompts.first?.processes, [eligible])
+    }
+    func testPCMDelayedEdgeIsConsumedOnceAndDeadlineReadsFreshSamples() {
+        startStrictZeroWatch()
+        var prompts = 0
+        controller.onRecoveryPrompt = { _ in prompts += 1 }
+        audio.sources = [PlaybackProcess(pid: 1)]
+        audio.nextActivity = .playing
+        audio.onSignalCheck?()
+        XCTAssertEqual(scheduler.deadline, 2)
+        XCTAssertTrue(controller.recoveryConfirmationActive)
+        time = 2; scheduler.action?()
+        XCTAssertEqual(prompts, 0)
+        XCTAssertFalse(controller.recoveryConfirmationActive)
+    }
+    func testPCMDeadlineRevalidatesSourcesAndRoute() {
+        let ignore = IgnoredRecoveryApp(bundleIdentifier: "demo.ignore", name: "Ignored")
+        startStrictZeroWatch(ignored: [ignore])
+        var prompts = 0
+        controller.onRecoveryPrompt = { _ in prompts += 1 }
+        audio.sources = [PlaybackProcess(pid: 1)]
+        audio.activity = .playing; audio.onSignalCheck?()
+        time = 2; audio.failSourceRead = true; scheduler.action?()
+        XCTAssertEqual(prompts, 0)
+        XCTAssertFalse(controller.recoveryConfirmationActive)
+        time = 2.5; audio.failSourceRead = false; audio.onSignalCheck?()
+        XCTAssertEqual(scheduler.deadline, 4.5)
+        time = 4.5; audio.sources = [PlaybackProcess(pid: 2, bundleIdentifier: "demo.ignore")]
+        scheduler.action?()
+        XCTAssertEqual(prompts, 0)
+        time = 5; audio.sources = [PlaybackProcess(pid: 1)]
+        audio.onChange?()
+        let old = scheduler.action
+        time = 7; audio.device = speaker(0, id: 2); old?()
+        XCTAssertEqual(prompts, 0)
+        XCTAssertEqual(scheduler.deadline, 9)
+    }
+    func testPCMOldDeadlineAndTickCannotReuseRebuiltTap() {
+        startStrictZeroWatch()
+        var prompts = 0
+        controller.onRecoveryPrompt = { _ in prompts += 1 }
+        audio.activity = .playing; audio.onSignalCheck?()
+        let old = scheduler.action
+        let checks = controller.signalCheckCount
+        time = 1; audio.signalRunID += 1; audio.onSignalCheck?()
+        XCTAssertEqual(controller.signalCheckCount, checks)
+        audio.onChange?()
+        XCTAssertEqual(scheduler.deadline, 3)
+        time = 2; old?()
+        XCTAssertEqual(prompts, 0)
+        let afterRebuild = scheduler.action
+        let oldTick = audio.onSignalCheck
+        controller.setSleeping(true)
+        time = 4; oldTick?(); afterRebuild?()
+        XCTAssertEqual(prompts, 0)
+        XCTAssertEqual(controller.state, .sleeping)
+        controller.setSleeping(false)
+        XCTAssertEqual(scheduler.deadline, 6)
+    }
     func testSilentStreamRecoveryWaitsForAudibleSignal() {
         var p = Preferences(); p.recoveryPromptEnabled = true; p.detectSilentStream = true; controller.configure(p)
         var prompts: [RecoveryPrompt] = []; controller.onRecoveryPrompt = { prompts.append($0) }
@@ -1397,6 +1526,12 @@ let suites: [(XCTestCase, [(String, () throws -> Void)])] = [
         ("recovery confirmation reset", controllerTests.testRecoveryConfirmationResetsWhenPlaybackStops),
         ("recovery confirmation setting reset", controllerTests.testChangingRecoveryConfirmationRestartsCandidate),
         ("recovery keep silent consumes context", controllerTests.testKeepSilentConsumesRecoveryAndStopsMonitoring),
+        ("PCM local ticks", controllerTests.testPCMSilenceKeepsTheHotPathLocal),
+        ("PCM repeated in-stream changes", controllerTests.testPCMConfirmsRepeatedInStreamTransitions),
+        ("PCM missed HAL source event", controllerTests.testPCMSourceChangeFromAllIgnoredToMixedWithoutHalEvent),
+        ("PCM delayed edge not consumed twice", controllerTests.testPCMDelayedEdgeIsConsumedOnceAndDeadlineReadsFreshSamples),
+        ("PCM deadline revalidation", controllerTests.testPCMDeadlineRevalidatesSourcesAndRoute),
+        ("PCM stale generation", controllerTests.testPCMOldDeadlineAndTickCannotReuseRebuiltTap),
         ("silent stream recovery signal edge", controllerTests.testSilentStreamRecoveryWaitsForAudibleSignal),
         ("silent stream recovery failure isolation", controllerTests.testSilentStreamRecoveryFailureKeepsSuccessfulZero),
         ("recovery detection mode invalidation", controllerTests.testChangingRecoveryDetectionModeInvalidatesContext),

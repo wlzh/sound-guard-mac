@@ -1,8 +1,8 @@
 import Foundation
 
 public enum AppVersion {
-    public static let current = "0.4.10"
-    public static let build = "26"
+    public static let current = "0.4.11"
+    public static let build = "27"
 }
 
 public struct Preferences: Codable, Equatable {

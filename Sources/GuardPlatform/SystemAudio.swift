@@ -6,6 +6,9 @@ import GuardCore
 
 public final class SystemAudio: AudioService {
     public var onChange: (() -> Void)?
+    public var onSignalCheck: (() -> Void)?
+    public private(set) var signalRunID: UInt64 = 0
+    public private(set) var sourceCheckCount = 0
     private let system = AudioObjectID(kAudioObjectSystemObject)
     private let baseline = Listeners()
     private let outputListeners = Listeners()
@@ -14,6 +17,9 @@ public final class SystemAudio: AudioService {
     private var monitored: OutputDevice?
     private var pending = false
     private var active = false
+    private var lifecycle: UInt64 = 0
+    private var signalSourcesWatched = false
+    private var signalSourcePIDs: [AudioObjectID: pid_t]?
     public var listenerCount: Int { baseline.count + outputListeners.count + processListeners.count }
     public var playbackListenerCount: Int { processListeners.count }
     public var signalActive: Bool { tap != nil }
@@ -22,8 +28,9 @@ public final class SystemAudio: AudioService {
     private func changed() {
         guard active, !pending else { return }
         pending = true
+        let token = lifecycle
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }; self.pending = false
+            guard let self, self.lifecycle == token else { return }; self.pending = false
             if self.active { self.onChange?() }
         }
     }
@@ -33,10 +40,20 @@ public final class SystemAudio: AudioService {
             Property(system, kAudioHardwarePropertyDefaultOutputDevice),
             Property(system, kAudioHardwarePropertyDevices),
             Property(system, kAudioHardwarePropertyServiceRestarted)
-        ], changed: { [weak self] in self?.changed() })
+        ], changed: { [weak self] property in
+            guard let self else { return }
+            if property.selector == kAudioHardwarePropertyServiceRestarted {
+                self.outputListeners.clear(); self.processListeners.clear()
+                self.dropTap()
+            } else if property.selector == kAudioHardwarePropertyDefaultOutputDevice {
+                self.dropTap()
+            }
+            self.changed()
+        })
     }
     public func stop() {
-        active = false; tap = nil; monitored = nil
+        active = false; lifecycle &+= 1; pending = false; monitored = nil
+        dropTap()
         processListeners.clear(); outputListeners.clear(); baseline.clear()
     }
     private func controls(_ id: UInt32) throws -> [Property] {
@@ -117,35 +134,81 @@ public final class SystemAudio: AudioService {
             watch.insert(Property(stream, kAudioStreamPropertyVirtualFormat))
             watch.insert(Property(stream, kAudioStreamPropertyTerminalType))
         }
-        if active { try outputListeners.replace(watch, changed: { [weak self] in self?.changed() }) }
+        if active {
+            try outputListeners.replace(watch, changed: { [weak self] property in
+                guard let self else { return }
+                switch property.selector {
+                case kAudioDevicePropertyDataSource, kAudioDevicePropertyJackIsConnected,
+                     kAudioDevicePropertyStreams, kAudioDevicePropertyDeviceIsAlive,
+                     kAudioStreamPropertyVirtualFormat, kAudioStreamPropertyTerminalType:
+                    self.dropTap()
+                default: break
+                }
+                self.changed()
+            })
+        }
         return device
     }
     public func setMonitoring(device: OutputDevice?, signal: Bool) throws {
-        guard let device else { monitored = nil; processListeners.clear(); tap = nil; return }
+        guard let device else { monitored = nil; dropTap(); processListeners.clear(); return }
         if monitored?.selectionID != device.selectionID || monitored?.id != device.id {
-            tap = nil; processListeners.clear(); monitored = device
+            dropTap(); processListeners.clear(); monitored = device
         }
         if signal {
-            processListeners.clear()
-            if tap == nil { tap = try SignalTap(device: device, changed: { [weak self] in self?.changed() }) }
+            if tap == nil {
+                processListeners.clear()
+                signalRunID &+= 1
+                let token = signalRunID
+                tap = try SignalTap(device: device, changed: { [weak self] in
+                    guard let self, self.active, !self.pending, self.signalRunID == token else { return }
+                    self.onSignalCheck?()
+                })
+            }
         } else {
-            tap = nil
-            let processes = try Property(system, kAudioHardwarePropertyProcessObjectList).array()
-            func attach(_ list: [UInt32]) throws {
-                var properties: Set<Property> = [Property(system, kAudioHardwarePropertyProcessObjectList)]
-                for process in list {
-                    properties.insert(Property(process, kAudioProcessPropertyIsRunningOutput))
-                    properties.insert(Property(process, kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput))
-                }
-                try processListeners.replace(properties, changed: { [weak self] in self?.changed() })
+            dropTap()
+            try reconcileProcessListeners()
+        }
+    }
+    private func dropTap() {
+        if tap != nil { signalRunID &+= 1; tap = nil }
+        signalSourcesWatched = false
+        signalSourcePIDs = nil
+    }
+    public func watchSignalSources(_ enabled: Bool) -> Bool {
+        guard tap != nil else { return false }
+        if !enabled {
+            if signalSourcesWatched { processListeners.clear() }
+            signalSourcesWatched = false
+            signalSourcePIDs = nil
+            return true
+        }
+        do {
+            try reconcileProcessListeners()
+            signalSourcesWatched = true
+            return true
+        } catch {
+            // Keep PCM authoritative even if HAL cannot watch source changes; retry only while playing.
+            processListeners.clear()
+            signalSourcesWatched = false
+            return false
+        }
+    }
+    private func reconcileProcessListeners() throws {
+        let processes = try Property(system, kAudioHardwarePropertyProcessObjectList).array()
+        func attach(_ list: [UInt32]) throws {
+            var properties: Set<Property> = [Property(system, kAudioHardwarePropertyProcessObjectList)]
+            for process in list {
+                properties.insert(Property(process, kAudioProcessPropertyIsRunningOutput))
+                properties.insert(Property(process, kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput))
             }
-            do { try attach(processes) }
-            catch {
-                // A process may exit between enumeration and registration. Reconcile once, not a polling loop.
-                let fresh = try Property(system, kAudioHardwarePropertyProcessObjectList).array()
-                guard Set(fresh) != Set(processes) else { throw error }
-                try attach(fresh)
-            }
+            try processListeners.replace(properties, changed: { [weak self] _ in self?.changed() })
+        }
+        do { try attach(processes) }
+        catch {
+            // A process may exit between enumeration and registration. Reconcile once, not a polling loop.
+            let fresh = try Property(system, kAudioHardwarePropertyProcessObjectList).array()
+            guard Set(fresh) != Set(processes) else { throw error }
+            try attach(fresh)
         }
     }
     public func playback(for device: OutputDevice, signal: Bool) throws -> Playback {
@@ -167,21 +230,39 @@ public final class SystemAudio: AudioService {
         }
         return .idle
     }
-    public func playingProcesses(for device: OutputDevice) throws -> [PlaybackProcess] {
-        var result: [PlaybackProcess] = []
+    private struct ProcessStamp {
+        let object: AudioObjectID
+        let pid: pid_t
+    }
+    private func outputProcessStamps(for device: OutputDevice) throws -> [ProcessStamp] {
+        var result: [ProcessStamp] = []
         for process in try Property(system, kAudioHardwarePropertyProcessObjectList).array() {
             do {
                 guard try Property(process, kAudioProcessPropertyIsRunningOutput).scalar(UInt32(0)) != 0 else { continue }
                 let devices = try Property(process, kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput).array()
                 guard devices.contains(device.id) else { continue }
                 let pid = (try? Property(process, kAudioProcessPropertyPID).scalar(pid_t(0))) ?? 0
-                result.append(Self.playbackProcess(pid: pid))
+                result.append(ProcessStamp(object: process, pid: pid))
             } catch {
                 let current = try Property(system, kAudioHardwarePropertyProcessObjectList).array()
                 if current.contains(process) { throw error }
             }
         }
         return result
+    }
+    private func sourceIDs(_ sources: [ProcessStamp]) -> [AudioObjectID: pid_t] {
+        sources.reduce(into: [:]) { $0[$1.object] = $1.pid }
+    }
+    public func signalSourcesMayHaveChanged(for device: OutputDevice) -> Bool {
+        // Only an audible, all-ignored mix needs this fallback if HAL misses a source edge.
+        guard let signalSourcePIDs, let sources = try? outputProcessStamps(for: device) else { return true }
+        return sourceIDs(sources) != signalSourcePIDs
+    }
+    public func playingProcesses(for device: OutputDevice) throws -> [PlaybackProcess] {
+        sourceCheckCount += 1
+        let sources = try outputProcessStamps(for: device)
+        if signalSourcesWatched { signalSourcePIDs = sourceIDs(sources) }
+        return sources.map { Self.playbackProcess(pid: $0.pid) }
     }
     /// Bundle apps resolve through LaunchServices; bundleless players (CLI tools, daemons,
     /// helpers) fall back to their executable path so prompts can name them and ignore by path.

@@ -95,6 +95,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             "enabled": controller.preferences.enabled, "minutes": controller.preferences.minutes,
             "monitorActive": controller.monitorActive, "listeners": audio.listenerCount,
             "playbackListeners": audio.playbackListenerCount, "signalActive": audio.signalActive,
+            "fullChecks": controller.fullCheckCount, "signalChecks": controller.signalCheckCount,
+            "sourceChecks": audio.sourceCheckCount,
             "signalHasFreshSamples": audio.signalHasFreshSamples,
             "recoveryEndReason": controller.recoveryEndReason ?? "",
             "recoveryContextRetained": controller.recoveryContextRetained,
@@ -317,6 +319,7 @@ if CommandLine.arguments.contains("--diagnostics") {
         let devices = try audio.devices()
         let data: [String: Any] = ["version": AppVersion.current, "build": AppVersion.build,
             "deviceCount": devices.count, "currentIsBuiltInSpeaker": current?.builtInSpeaker ?? false,
+            "currentDeviceID": current?.id ?? 0, "currentRoute": current?.route ?? "",
             "volume": current.map { Double($0.volume) } ?? -1, "muted": current?.muted ?? false,
             "controllable": current?.controllable ?? false, "listeners": audio.listenerCount,
             "playback": try current.map { String(describing: try audio.playback(for: $0, signal: false)) } ?? "unavailable"]
