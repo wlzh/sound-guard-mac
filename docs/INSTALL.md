@@ -18,6 +18,10 @@ v0.4.11 / build 27，开发预览；macOS 14.2+，Universal arm64/x86_64。实�
 
 若启动、检测或实测未通过，正常退出新版，把旧 App 备份原样换回并启动；确认旧二进制 SHA256、版本及运行状态恢复。偏好若未变化无需导回，不用回退时重置权限或重启系统音频服务。保留旧包备份，直到新版通过正常设置下的持续监测和真实提醒复验。
 
+本机 v0.4.11 / build 27 预览使用 `/Applications/Sound Guard Preview.app`，还不是对标准路径的正式替换。两版共用同一个 Bundle ID 和偏好，必须只运行一份。确认没有旧实例时，可用 `open -a "/Applications/Sound Guard Preview.app"` 按路径启动；再执行 `"/Applications/Sound Guard Preview.app/Contents/MacOS/SoundGuard" --status`，核对版本、PID 和实际可执行路径，不以 App 名称判断。
+
+按本次用户授权，`/Applications/Sound Guard.app` 和 12 份已识别的旧版 App 回退副本已移入废纸篓，未清空，且未移动新版或用户设置。原登录项未改动，若仍指向已移走的旧路径，重新登录时可能不启动预览版；必要时手动按上述路径检查。回退时先从废纸篓找到原安装包，使用 Finder 的「放回原处」恢复原路径并核对签名和 0.4.10 / build 26；确认预览版已正常退出后再打开旧版。验收期间不要清空废纸篓。
+
 ## 卸载
 
 先在 App 设置中关闭登录启动，再从菜单退出，删除 App。偏好位于 macOS 用户偏好域 `uk.869hr.SoundGuard`，如需彻底清除可执行 `defaults delete uk.869hr.SoundGuard`。可删除 `~/Library/Caches/uk.869hr.SoundGuard` 的单实例锁目录。应用退出后锁自动释放，文件残留不代表后台仍在运行。
