@@ -1,10 +1,10 @@
 # 安装与卸载
 
-v0.4.11 / build 27，开发预览；macOS 14.2+，Universal arm64/x86_64。实机范围见测试报告，其他平台及设备仍需验证。
+v0.4.12 / build 28，开发预览；macOS 14.2+，Universal arm64/x86_64。实机范围见测试报告，其他平台及设备仍需验证。
 
 ## 安装
 
-若 [公开 Release](https://github.com/wlzh/sound-guard-mac/releases) 已发布此版本，下载 `SoundGuard-v0.4.11-macos-universal.zip` 和 SHA256.txt，在同一目录执行 `shasum -a 256 -c SHA256.txt`。若尚未发布附件，可运行 `zsh scripts/package-release.sh` 本地构建。脚本同时保留版本专用 `.zip.sha256` 校验文件；同版本归档已存在时在构建前拒绝覆盖，先保管旧归档再决定是否重建。解压后把 Sound Guard.app 放入 `/Applications` 或 `~/Applications` 再打开。
+若 [公开 Release](https://github.com/wlzh/sound-guard-mac/releases) 已发布此版本，下载 `SoundGuard-v0.4.12-macos-universal.zip` 和 SHA256.txt，在同一目录执行 `shasum -a 256 -c SHA256.txt`。若尚未发布附件，可运行 `zsh scripts/package-release.sh` 本地构建。脚本同时保留版本专用 `.zip.sha256` 校验文件；同版本归档已存在时在构建前拒绝覆盖，先保管旧归档再决定是否重建。解压后把 Sound Guard.app 放入 `/Applications` 或 `~/Applications` 再打开。
 
 当前 ad-hoc 签名，没有 Apple Developer ID 和公证。若 macOS 拦截，在确认来源和校验和后按系统“隐私与安全性”提供的允许打开流程操作；不建议全局关闭 Gatekeeper。升级前退出旧实例，再替换 App，不同时运行两份。
 
@@ -18,7 +18,9 @@ v0.4.11 / build 27，开发预览；macOS 14.2+，Universal arm64/x86_64。实�
 
 若启动、检测或实测未通过，正常退出新版，把旧 App 备份原样换回并启动；确认旧二进制 SHA256、版本及运行状态恢复。偏好若未变化无需导回，不用回退时重置权限或重启系统音频服务。保留旧包备份，直到新版通过正常设置下的持续监测和真实提醒复验。
 
-本机 v0.4.11 / build 27 预览使用 `/Applications/Sound Guard Preview.app`，还不是对标准路径的正式替换。两版共用同一个 Bundle ID 和偏好，必须只运行一份。确认没有旧实例时，可用 `open -a "/Applications/Sound Guard Preview.app"` 按路径启动；再执行 `"/Applications/Sound Guard Preview.app/Contents/MacOS/SoundGuard" --status`，核对版本、PID 和实际可执行路径，不以 App 名称判断。
+本机 v0.4.12 / build 28 预览使用 `/Applications/Sound Guard Preview.app`，还不是对标准路径的正式替换。两版共用同一个 Bundle ID 和偏好，必须只运行一份。确认没有旧实例时，可用 `open -a "/Applications/Sound Guard Preview.app"` 按路径启动；再执行 `"/Applications/Sound Guard Preview.app/Contents/MacOS/SoundGuard" --status`，核对版本、PID 和实际可执行路径，不以 App 名称判断。
+
+按 2026-12-12 的修复交付，预览版已由 0.4.11 build 27 原地替换为 0.4.12 build 28：旧 App 以「Sound Guard Preview 0.4.11 build 27 (removed 20261212-191955).app」移入废纸篓，未清空；偏好域 `uk.869hr.SoundGuard` 未改动。回退时先正常退出新版（菜单退出或 `osascript -e 'quit app "Sound Guard Preview"'`），在废纸篓找到上述副本，用 Finder 的「放回原处」或手动拖回 `/Applications` 恢复原路径，核对签名后打开，再以 `--status` 确认显示 0.4.11 / build 27；目视复测通过前不要清空废纸篓。
 
 按本次用户授权，`/Applications/Sound Guard.app` 和 12 份已识别的旧版 App 回退副本已移入废纸篓，未清空，且未移动新版或用户设置。原登录项未改动，若仍指向已移走的旧路径，重新登录时可能不启动预览版；必要时手动按上述路径检查。回退时先从废纸篓找到原安装包，使用 Finder 的「放回原处」恢复原路径并核对签名和 0.4.10 / build 26；确认预览版已正常退出后再打开旧版。验收期间不要清空废纸篓。
 

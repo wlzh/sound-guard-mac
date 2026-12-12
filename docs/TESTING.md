@@ -1,6 +1,12 @@
 # 测试状态与发布门禁
 
-版本：0.4.11，build 27。2026-12-11。开发预览，不是全部实机验收通过。
+版本：0.4.12，build 28。2026-12-12。开发预览，不是全部实机验收通过。
+
+## v0.4.12 验证范围
+
+当前 139 项回归 / 808 次断言通过。本版只改恢复弹窗显示路径：面板 collectionBehavior 由 `moveToActiveSpace` 改为 `canJoinAllSpaces + fullScreenAuxiliary`，修复 accessory 应用后台未激活时建窗不上屏（0.4.11 build 27 实测六连不可见、App 激活后同代码可见的现场 A/B 已定位根因）；同时删除 `UI.group` 与 NSBox 0.5pt 边框内缩相差 1px 的两条冗余约束，每次建窗必报的 AppKit:Layout 约束冲突随之消失。原生 UI 自检新增弹窗 collectionBehavior 精确断言；`--self-test-ui` 建窗全流程不再有约束冲突输出。Universal 本地包通过严格 ad-hoc 验签、ZIP 与 SHA256 校验。
+
+本机 `/Applications/Sound Guard Preview.app` 由 0.4.11 build 27 原地替换为 0.4.12 build 28（旧包以「Sound Guard Preview 0.4.11 build 27 (removed 20261212-191955).app」移入废纸篓，未清空）。替换前基线：0.4.11 build 27 / PID 9629，状态 zero、音量 0、恢复监测武装、PCM 新鲜、无持续故障。新实例 PID 79624，`--status` 确认 version 0.4.12 / build 28、状态 zero、音量 0、recoveryMonitoringActive true、signalHasFreshSamples true、sustainedFault 空，signalChecks 计数持续递增；偏好域 `uk.869hr.SoundGuard` 导出前后逐字节一致；安装二进制 SHA256 与本地包一致（Universal x86_64/arm64）。后台可见性的最终验收需要用户在场目视复测：不点菜单栏图标直接播放音量 0 的音乐，弹窗应在一至四秒内出现在播放源或鼠标所在屏右上角。八小时观察与真实提醒矩阵仍按 v0.4.11 边界欠账，见下节。
 
 ## v0.4.11 验证范围
 

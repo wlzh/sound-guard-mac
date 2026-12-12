@@ -149,7 +149,10 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         panel.isFloatingPanel = true; panel.becomesKeyOnlyIfNeeded = true; panel.level = .floating
         // 标题栏不可见，允许按住任意空白背景拖动弹窗（滑块、按钮等控件仍正常接收事件）。
         panel.isMovableByWindowBackground = true
-        panel.collectionBehavior = [.moveToActiveSpace, .transient]
+        // accessory 应用未激活时，moveToActiveSpace 只会把面板留在 App 自己的不可见 Space 上下文（建窗在窗口服务器、但不上屏）；
+        // 改为跨 Space 跟随 + 可伴随全屏显示，配合既有 orderFrontRegardless 让后台直接上屏
+        // （.nonactivatingPanel/becomesKeyOnlyIfNeeded 保留，不抢用户焦点；floating 层级下 transient 本就是默认值）。
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false; panel.delegate = self
         if let closeButton = panel.standardWindowButton(.closeButton) {
             closeButton.toolTip = "暂时关闭；下次播放仍会提醒"

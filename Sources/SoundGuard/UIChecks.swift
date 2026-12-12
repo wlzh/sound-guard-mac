@@ -183,6 +183,9 @@ func runUIChecks(outputDirectory: URL?) throws {
     let recoveryPanel = delegate.recoveryPresenter.currentPanel!
     recoveryPanel.appearance = NSAppearance(named: .aqua); recoveryPanel.contentView?.layoutSubtreeIfNeeded()
     precondition(recoveryPanel.styleMask.contains(.nonactivatingPanel) && recoveryPanel.level == .floating)
+    // 回归锁：后台未激活也必须上屏（canJoinAllSpaces 跨 Space 跟随 + fullScreenAuxiliary 伴随全屏），
+    // 不得回到仅激活态才上屏的 moveToActiveSpace。
+    precondition(recoveryPanel.collectionBehavior == [.canJoinAllSpaces, .fullScreenAuxiliary])
     precondition(recoveryPanel.isMovableByWindowBackground && recoveryPanel.isMovable)
     precondition((recoveryPanel.contentView as? NativeSurface)?.mouseDownCanMoveWindow == true)
     precondition(recoveryPanel.frame.size == NSSize(width: 420, height: 350))

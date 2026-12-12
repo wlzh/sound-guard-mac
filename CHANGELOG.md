@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.12]
+
+- 修复恢复提醒弹窗"后台不显示"：菜单栏（accessory）应用未激活时，面板原 `moveToActiveSpace` 只会把窗口留在 App 自己的不可见 Space 上下文——面板真实创建、检测与 60 秒超时都正常，但用户永远看不到（0.4.11 build 27 实测六连，仅 App 恰被激活时才可见）。现改为 `canJoinAllSpaces + fullScreenAuxiliary`，配合既有 `orderFrontRegardless` 在任何 Space（含全屏应用所在 Space）直接上屏；`.nonactivatingPanel` 保留，弹窗不抢焦点，无需激活 App。
+- 顺带修复每次建窗必报的 NSStackView/NSBox 约束冲突：`UI.group` 的 NSBox contentView 因 0.5pt 边框被 autoresizing 约束内缩 1px，此前写死的"列宽 = 宽-28""盒高 = 列高+28"与实际相差 1px，触发 "Unable to simultaneously satisfy constraints"；删除冗余常量，几何由既有约束链唯一决定，内容边距恢复精确 14pt。
+- 检测、恢复写入、确认期限、偏好格式与权限范围零变化；原生 UI 自检新增弹窗 Space 行为断言（不得回到仅激活态才上屏）。
+
 ## [0.4.11]
 
 - 静音流模式保留连续 PCM。零音量稳定静音时，半秒信号检查不再拉取设备和进程属性，也不重复刷新菜单。
