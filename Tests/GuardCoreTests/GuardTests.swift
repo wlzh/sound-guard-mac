@@ -1310,9 +1310,14 @@ final class ControllerTests: XCTestCase {
         controller.keepSilent(for: prompts[0].id, scope: .zeroRound)
         XCTAssertNil(controller.recoveryPromptID); XCTAssertFalse(controller.recoveryMonitoringActive)
         XCTAssertNil(audio.monitored); XCTAssertEqual(audio.restoreWrites, 0)
-        XCTAssertEqual(audio.device?.volume, 0); XCTAssertEqual(controller.lastAction, "保持静音 · 本轮不再提醒")
+        XCTAssertEqual(audio.device?.volume, 0); XCTAssertEqual(controller.lastAction, "保持静音，不再提醒")
         XCTAssertEqual(controller.pendingRestorePercent, "40%")
         audio.sources = []; audio.onChange?(); audio.sources = [PlaybackProcess(pid: 2)]; audio.onChange?()
+        XCTAssertEqual(prompts.count, 1)
+        audio.device = speaker(0, muted: true); audio.onChange?()
+        XCTAssertNil(controller.pendingRestorePercent)
+        audio.device = speaker(0); audio.onChange?()
+        XCTAssertTrue(controller.zeroWatchSuppressed); XCTAssertNil(audio.monitored)
         XCTAssertEqual(prompts.count, 1)
     }
     func testKeepThisPlaybackSpansShortPauseAndOverlappingSources() {
@@ -1340,7 +1345,8 @@ final class ControllerTests: XCTestCase {
         let record = try JSONDecoder().decode(UpgradeRecovery.self, from: JSONEncoder().encode(exported))
         let next = FakeAudio(); next.device = speaker(0); next.upgradeLayout = [1, 2]
         next.sources = [PlaybackProcess(pid: 91)]
-        let upgraded = GuardController(audio: next, scheduler: FakeScheduler(), preferences: p)
+        let nextScheduler = FakeScheduler()
+        let upgraded = GuardController(audio: next, scheduler: nextScheduler, preferences: p, now: { [unowned self] in self.time })
         defer { upgraded.stop() }
         var prompts: [RecoveryPrompt] = []; upgraded.onRecoveryPrompt = { prompts.append($0) }
         XCTAssertTrue(upgraded.start(upgrade: record)); XCTAssertTrue(upgraded.recoveryRoundSilenced)
@@ -1353,6 +1359,13 @@ final class ControllerTests: XCTestCase {
         try upgraded.restoreVolume(for: manual.id)
         XCTAssertEqual(next.restoredSnapshot?.values, original)
         XCTAssertFalse(upgraded.zeroWatchSuppressed); XCTAssertNil(upgraded.pendingRestorePercent)
+        next.sources = []; next.onChange?()
+        if let deadline = nextScheduler.deadline { time = deadline; nextScheduler.action?() }
+        XCTAssertEqual(next.device?.volume, 0); XCTAssertTrue(upgraded.recoveryMonitoringActive)
+        next.sources = [PlaybackProcess(pid: 92)]; next.onChange?()
+        if let deadline = nextScheduler.deadline { time = deadline; nextScheduler.action?() }
+        XCTAssertEqual(prompts.count, 2)
+        XCTAssertEqual(prompts.last?.manual, false)
     }
     private func startStrictZeroWatch(ignored: [IgnoredRecoveryApp] = []) {
         var p = Preferences()

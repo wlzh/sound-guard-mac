@@ -282,8 +282,9 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(recoveryPanel.collectionBehavior == [.canJoinAllSpaces, .fullScreenAuxiliary])
     precondition(recoveryPanel.isMovableByWindowBackground && recoveryPanel.isMovable)
     precondition((recoveryPanel.contentView as? NativeSurface)?.mouseDownCanMoveWindow == true)
-    precondition(recoveryPanel.frame.width == 420 && (430...480).contains(recoveryPanel.frame.height),
+    precondition(recoveryPanel.frame.width == 364 && (310...420).contains(recoveryPanel.frame.height),
                  "recovery panel size: \(recoveryPanel.frame.size)")
+    print("RECOVERY_PANEL_PT=\(Int(recoveryPanel.frame.width))x\(Int(recoveryPanel.frame.height))")
     let closeButton = recoveryPanel.standardWindowButton(.closeButton)!
     precondition(closeButton.toolTip == "仅关闭此窗口；不改变提醒设置")
     let recoveryViews = descendants(recoveryPanel.contentView!)
@@ -292,13 +293,15 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(recoveryLabels.contains("声音守卫 · 播放保护") && recoveryLabels.contains("要恢复声音吗？") && recoveryLabels.contains("播放来源：某个 App"))
     precondition(recoveryLabels.contains("当前系统音量") && recoveryLabels.contains("0%"))
     precondition(recoveryLabels.contains("恢复目标") && recoveryLabels.contains("调零前 25%"))
+    precondition(recoveryLabels.contains("手动恢复音量后，提醒自动恢复。"))
+    precondition(!recoveryLabels.contains { $0.contains("本轮") })
     precondition(!recoveryViews.compactMap { $0 as? NSButton }.contains { $0.title == "不再提醒" })
     let recoveryButtons = recoveryViews.compactMap { $0 as? NSButton }.filter {
-        ["本次保持静音", "恢复到 25%", "保持静音且本轮不再提醒"].contains($0.title)
+        ["仅本次静音", "恢复到 25%", "保持静音，不再提醒"].contains($0.title)
     }
     precondition(recoveryButtons.count == 3)
     let buttonRects = recoveryButtons.map { $0.alignmentRect(forFrame: $0.frame) }
-    precondition(buttonRects.allSatisfy { (abs($0.width - 185) < 0.5 || abs($0.width - 380) < 0.5) && abs($0.height - 34) < 0.5 })
+    precondition(buttonRects.allSatisfy { (abs($0.width - 164) < 0.5 || abs($0.width - 336) < 0.5) && abs($0.height - 34) < 0.5 })
     let surface = recoveryPanel.contentView!
     let actionFrames = recoveryButtons.map { surface.convert($0.alignmentRect(forFrame: $0.frame), from: $0.superview) }
     for (index, rect) in actionFrames.enumerated() {
@@ -321,7 +324,8 @@ func runUIChecks(outputDirectory: URL?) throws {
         precondition(restoreButton.title == "恢复到 \(percent)%" && !restored && reset.isEnabled)
     }
     recoveryPanel.contentView?.layoutSubtreeIfNeeded()
-    precondition(abs(restoreButton.alignmentRect(forFrame: restoreButton.frame).width - 185) < 0.5)
+    precondition(abs(restoreButton.alignmentRect(forFrame: restoreButton.frame).width - 164) < 0.5)
+    precondition(restoreButton.intrinsicContentSize.width < restoreButton.bounds.width)
     try render(recoveryPanel.contentView, name: "recovery-prompt-selected-100")
     reset.performClick(nil)
     precondition(slider.integerValue == 25 && !reset.isEnabled && restoreButton.title == "恢复到 25%")
@@ -342,11 +346,11 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(restored && selectedTarget == 12)
     restored = false; delegate.recoveryPresenter.show(recoveryPrompt)
     let keepViews = descendants(delegate.recoveryPresenter.currentPanel!.contentView!)
-    keepViews.compactMap { $0 as? NSButton }.first { $0.title == "本次保持静音" }!.performClick(nil)
+    keepViews.compactMap { $0 as? NSButton }.first { $0.title == "仅本次静音" }!.performClick(nil)
     precondition(!restored && silenceScope == .playback && delegate.recoveryPresenter.currentPanel == nil)
     delegate.recoveryPresenter.show(recoveryPrompt)
     descendants(delegate.recoveryPresenter.currentPanel!.contentView!).compactMap { $0 as? NSButton }
-        .first { $0.title == "保持静音且本轮不再提醒" }!.performClick(nil)
+        .first { $0.title == "保持静音，不再提醒" }!.performClick(nil)
     precondition(!restored && silenceScope == .zeroRound && delegate.recoveryPresenter.currentPanel == nil)
     silenceScope = nil
     var clock = 100.0
@@ -381,9 +385,24 @@ func runUIChecks(outputDirectory: URL?) throws {
     delegate.recoveryPresenter.show(RecoveryPrompt(id: UUID(), deviceName: longName, volume: 0.25,
         processes: sources, timeout: 60))
     let rawPathViews = descendants(delegate.recoveryPresenter.currentPanel!.contentView!)
-    precondition(rawPathViews.compactMap { $0 as? NSTextField }.contains {
+    let source = rawPathViews.compactMap { $0 as? NSTextField }.first {
         $0.toolTip == "播放来源：\(longName)、afplay" && $0.accessibilityLabel() == $0.toolTip
-    })
+    }!
+    let longPanel = delegate.recoveryPresenter.currentPanel!
+    let longSurface = longPanel.contentView!
+    let longSlider = rawPathViews.compactMap { $0 as? RecoveryVolumeSlider }.first!
+    longSlider.integerValue = 100; longSlider.sendAction(longSlider.action, to: longSlider.target)
+    longSurface.layoutSubtreeIfNeeded()
+    precondition(longPanel.frame.width == recoveryPanel.frame.width && longPanel.frame.height > recoveryPanel.frame.height)
+    for field in [source, rawPathViews.compactMap({ $0 as? NSTextField }).first { $0.toolTip == "输出：\(longName)" }!] {
+        let needed = field.attributedStringValue.boundingRect(with: NSSize(width: field.bounds.width - 4, height: 999),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]).height
+        precondition(field.bounds.height >= ceil(needed) - 2)
+        precondition(longSurface.bounds.contains(field.convert(field.bounds, to: longSurface)))
+    }
+    let longRestore = rawPathViews.compactMap { $0 as? NSButton }.first { $0.title == "恢复到 100%" }!
+    precondition(longRestore.intrinsicContentSize.width < longRestore.bounds.width)
+    precondition(longSurface.bounds.contains(longRestore.convert(longRestore.bounds, to: longSurface)))
     precondition(!rawPathViews.compactMap { $0 as? NSButton }.contains { $0.title == "不再提醒" })
     try render(delegate.recoveryPresenter.currentPanel?.contentView, name: "recovery-prompt-multiple-sources")
     delegate.recoveryPresenter.close()

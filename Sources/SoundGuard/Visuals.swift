@@ -118,7 +118,7 @@ enum UI {
         ])
         return row
     }
-    static func group(_ rows: [NSView], width: CGFloat = 524) -> NSView {
+    static func group(_ rows: [NSView], width: CGFloat = 524, padding: CGFloat = 14, spacing: CGFloat = 11) -> NSView {
         let panel = NSBox(); panel.boxType = .custom
         panel.cornerRadius = 10; panel.borderWidth = 0.5
         panel.borderColor = .separatorColor; panel.fillColor = .controlBackgroundColor
@@ -129,9 +129,9 @@ enum UI {
             if index > 0 { let line = NSBox(); line.boxType = .separator; content.append(line) }
             content.append(row)
         }
-        let column = stack(content, spacing: 11)
+        let column = stack(content, spacing: spacing)
         for view in content { view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
-        pin(column, in: container, padding: 14)
+        pin(column, in: container, padding: padding)
         // NSBox 的 contentView 因边框宽度（borderWidth 0.5 → 每侧 0.5pt）被 autoresizing 约束内缩；
         // 再写死"列宽 = width-28"或"盒高 = 列高+28"会与该内缩差 1px，每次布局必报约束冲突
         // （AppKit:Layout "Unable to simultaneously satisfy constraints"）。几何已由 pin 的

@@ -141,7 +141,11 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
     func show(_ prompt: RecoveryPrompt) {
         close()
         self.prompt = prompt; deadline = now() + prompt.timeout
-        let panel = RecoveryPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 432),
+        let margin: CGFloat = 14, top: CGFloat = 23, bottom: CGFloat = 11
+        let actionWidth: CGFloat = 164, actionGap: CGFloat = 8
+        let contentWidth = 2 * actionWidth + actionGap
+        let panelWidth = contentWidth + 2 * margin
+        let panel = RecoveryPanel(contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: 360),
             styleMask: [.titled, .closable, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered, defer: false)
         panel.title = "声音守卫"; panel.titleVisibility = .hidden; panel.titlebarAppearsTransparent = true
@@ -170,21 +174,22 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         let source = prompt.manual ? "来自菜单栏手动打开" :
             "播放来源：\(sourceNames.isEmpty ? "某个 App" : sourceNames.joined(separator: "、"))"
         let eyebrow = UI.label("声音守卫 · 播放保护", size: 11, weight: .medium, color: .secondaryLabelColor)
-        let sourceLine = summaryLabel(source, width: 326)
+        let sourceLine = summaryLabel(source, width: contentWidth - 50)
         let heading = UI.stack([
             UI.image(BrandAssets.icon(size: 42), size: 42),
             UI.stack([eyebrow, UI.label("要恢复声音吗？", size: 17, weight: .semibold),
-                      sourceLine], spacing: 3)
-        ], vertical: false, spacing: 12)
+                      sourceLine], spacing: 1)
+        ], vertical: false, spacing: 8)
+        heading.alignment = .top
         let originalPercent = Int((prompt.volume * 100).rounded())
         let volume = UI.label(originalVolumeText, size: 24, weight: .semibold)
         self.volumeLabel = volume
         volume.font = .monospacedDigitSystemFont(ofSize: 24, weight: .semibold)
         volume.alignment = .right
-        let deviceLine = summaryLabel("输出：\(prompt.deviceName)", width: 350)
-        let current = UI.row(title: "当前系统音量", control:
+        let deviceLine = summaryLabel("输出：\(prompt.deviceName)", width: contentWidth - 21)
+        let current = reading(title: "当前系统音量", control:
             UI.label(RecoveryPrompt.percentText(prompt.currentVolume), size: 17, weight: .semibold))
-        let summary = UI.row(title: "恢复目标", control: volume)
+        let summary = reading(title: "恢复目标", control: volume)
         let slider = RecoveryVolumeSlider(value: Double(max(1, originalPercent)), minValue: 1, maxValue: 100,
                                           target: self, action: #selector(volumeChanged(_:)))
         slider.isContinuous = true
@@ -203,38 +208,36 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         let originalText = prompt.originalVolumeKnown ? "调零前 \(originalVolumeText)" : "未记录调零前音量，建议 \(originalVolumeText)"
         let original = UI.stack([UI.label(originalText, size: 11, color: .secondaryLabelColor),
                                  NSView(), reset], vertical: false)
-        let controls = UI.stack([slider, endpoints, original], spacing: 3)
+        let controls = UI.stack([slider, endpoints, original], spacing: 1)
         for row in [endpoints, original] { row.widthAnchor.constraint(equalTo: controls.widthAnchor).isActive = true }
         slider.widthAnchor.constraint(equalTo: controls.widthAnchor).isActive = true
-        let readings = UI.stack([deviceLine, current, summary], spacing: 3)
+        let readings = UI.stack([deviceLine, current, summary], spacing: 2)
         for row in [current, summary] { row.widthAnchor.constraint(equalTo: readings.widthAnchor).isActive = true }
-        let card = UI.group([readings, controls], width: 380)
+        let card = UI.group([readings, controls], width: contentWidth, padding: 10, spacing: 6)
         let countdown = UI.label("", size: 12, weight: .medium, color: .secondaryLabelColor)
         self.countdown = countdown
-        let keep = UI.actionButton("本次保持静音", target: self, action: #selector(keepSilent), width: 185)
+        let keep = UI.actionButton("仅本次静音", target: self, action: #selector(keepSilent), width: actionWidth)
         keep.setAccessibilityHelp("这段连续播放不再弹窗；持续停止后，新播放仍会提醒。")
-        let round = UI.actionButton("保持静音且本轮不再提醒", target: self, action: #selector(silenceRound), width: 380)
-        round.setAccessibilityHelp("仅当前设备的这轮零音量，不修改应用例外或永久设置。")
+        let round = UI.actionButton("保持静音，不再提醒", target: self, action: #selector(silenceRound), width: contentWidth)
+        round.setAccessibilityHelp("音量保持为零时不再自动提醒。手动恢复音量后，提醒自动恢复。")
         let restore = UI.actionButton("恢复到 \(originalVolumeText)", target: self,
-                                      action: #selector(restore), primary: true, width: 185)
+                                      action: #selector(restore), primary: true, width: actionWidth)
         restore.setAccessibilityLabel("确认恢复系统音量至 \(originalVolumeText)")
         self.restoreButton = restore
-        let actions = UI.stack([keep, restore], vertical: false, spacing: 10)
-        let hint = UI.stack([
-            UI.label("本次：连续播放不再弹；停稳后重播仍提醒。", size: 11, color: .secondaryLabelColor),
-            UI.label(prompt.originalVolumeKnown ? "本轮：只限当前设备这次 0%；稍后可从菜单恢复。" :
-                "本轮：只限当前设备这次 0%；稍后可用菜单音量滑块。", size: 11, color: .secondaryLabelColor)
-        ], spacing: 3)
-        let body = UI.stack([heading, card, countdown, actions, round, hint], spacing: 12)
-        actions.alignment = .centerY
+        let actions = UI.stack([keep, restore], vertical: false, spacing: actionGap)
+        let playbackHint = UI.label("本次：连续播放不再弹；停稳后重播仍提醒。", size: 11, color: .secondaryLabelColor)
+        let quietHint = UI.label("手动恢复音量后，提醒自动恢复。", size: 11, color: .secondaryLabelColor)
+        let playbackActions = UI.stack([actions, playbackHint], spacing: 3)
+        let quietActions = UI.stack([round, quietHint], spacing: 3)
+        let body = UI.stack([heading, card, countdown, playbackActions, quietActions], spacing: 7)
+        body.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+        let contentHeight = ceil(body.fittingSize.height + top + bottom)
+        panel.setContentSize(NSSize(width: panelWidth, height: contentHeight))
         body.translatesAutoresizingMaskIntoConstraints = false
         let root = NativeSurface(); panel.contentView = root; root.addSubview(body)
         NSLayoutConstraint.activate([
-            body.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            body.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            body.topAnchor.constraint(equalTo: root.topAnchor, constant: 24),
-            body.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18),
-            actions.trailingAnchor.constraint(equalTo: body.trailingAnchor)
+            body.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: margin),
+            body.topAnchor.constraint(equalTo: root.topAnchor, constant: top)
         ])
         panel.defaultButtonCell = nil
         panel.initialFirstResponder = keep
@@ -254,12 +257,17 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         RunLoop.main.add(timer!, forMode: .common)
     }
 
+    private func reading(title: String, control: NSView) -> NSStackView {
+        UI.stack([UI.label(title, size: 13, weight: .medium), NSView(), control], vertical: false, spacing: 8)
+    }
+
     private func summaryLabel(_ text: String, width: CGFloat) -> NSTextField {
         let label = UI.label(text, size: 12, color: .secondaryLabelColor)
-        label.maximumNumberOfLines = 1; label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 6; label.lineBreakMode = .byWordWrapping
         label.cell?.truncatesLastVisibleLine = true
+        label.preferredMaxLayoutWidth = width
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        label.widthAnchor.constraint(lessThanOrEqualToConstant: width).isActive = true
+        label.widthAnchor.constraint(equalToConstant: width).isActive = true
         label.toolTip = text; label.setAccessibilityLabel(text)
         return label
     }
