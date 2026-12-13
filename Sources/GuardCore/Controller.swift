@@ -5,6 +5,7 @@ public protocol AudioService: AnyObject {
     var onChange: (() -> Void)? { get set }
     var onSignalCheck: (() -> Void)? { get set }
     var signalRunID: UInt64 { get }
+    var outputRouteGeneration: UInt64 { get }
     func start() throws
     func stop()
     func currentDevice() throws -> OutputDevice?
@@ -36,6 +37,11 @@ public final class GuardController {
     public private(set) var automaticRetryPending = false
     public private(set) var preferences: Preferences
     public private(set) var device: OutputDevice?
+    public var menuVolumeAction: AutomaticVolumeAction? {
+        guard let record = automaticZero, let device,
+              record.matches(device, generation: audio.outputRouteGeneration) else { return nil }
+        return .zero(previousVolume: record.previousVolume)
+    }
     public private(set) var state: GuardState = .unavailable
     public private(set) var lastAction = "尚未自动归零"
     public private(set) var monitorActive = false
@@ -88,6 +94,19 @@ public final class GuardController {
         var candidateSince: TimeInterval?
     }
     private var recovery: RecoveryContext?
+    // Display provenance is independent of recovery eligibility and is never persisted.
+    private struct AutomaticZero {
+        let id: UInt32
+        let selectionID: String
+        let generation: UInt64
+        let previousVolume: Float
+
+        func matches(_ device: OutputDevice, generation: UInt64) -> Bool {
+            self.generation == generation && id == device.id && selectionID == device.selectionID &&
+                device.controllable && device.volume == 0
+        }
+    }
+    private var automaticZero: AutomaticZero?
     /// Last observed non-zero channel snapshot per device UID, reused by zero-watch prompts.
     private var lastNonZeroSnapshots: [String: VolumeSnapshot] = [:]
     /// Device whose zero state the user explicitly silenced; zero-watch stays off for it at volume 0.
@@ -112,7 +131,8 @@ public final class GuardController {
         record("stop", "应用退出")
         running = false; retryPending = false; invalidate(); audio.onChange = nil; audio.stop(); monitorActive = false
         audio.onSignalCheck = nil; signalRunID = nil
-        recoveryMonitoringActive = false; recovery = nil; retryDeadline = nil; automaticRetryPending = false
+        recoveryMonitoringActive = false; recovery = nil; automaticZero = nil
+        retryDeadline = nil; automaticRetryPending = false
         stopHeartbeat(); sustainedFaultMessage = nil; sustainedFaultCycles = 0
         silencedZeroKey = nil; lastNonZeroSnapshots.removeAll(); implicitWatchLogged = false
     }
@@ -147,6 +167,7 @@ public final class GuardController {
         sleeping = value; policy.reset()
         if value {
             record("sleep", "系统进入睡眠")
+            automaticZero = nil
             recovery = nil; recoveryEndReason = "系统进入睡眠"
             retryPending = false; automaticRetryPending = false; retryDeadline = nil
             invalidate(); audio.stop(); monitorActive = false; recoveryMonitoringActive = false
@@ -199,6 +220,8 @@ public final class GuardController {
                 }
                 catch let AudioOperationFailure.preflight(error) { throw error }
                 catch { writeFault = error.localizedDescription; throw error }
+                automaticZero = AutomaticZero(id: device.id, selectionID: device.selectionID,
+                    generation: audio.outputRouteGeneration, previousVolume: previousVolume.displayVolume)
                 lastAction = "已自动归零 · " + DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short)
                 record("autoZero", "自动归零成功")
                 policy.reset()
@@ -211,7 +234,7 @@ public final class GuardController {
                                                implicit: false, volumeKnown: true)
                 }
                 phase = "postZeroRead"
-                self.device = try audio.currentDevice()
+                self.device = try readOutput()
                 if preferences.recoveryPromptEnabled, let zeroDevice = self.device,
                    zeroDevice.id == device.id, zeroDevice.selectionID == device.selectionID,
                    zeroDevice.volume == 0, !zeroDevice.muted {
@@ -343,7 +366,7 @@ public final class GuardController {
         guard running, !sleeping, !retryPending else { return }
         do {
             phase = "manualZeroRead"
-            guard let current = try audio.currentDevice(), preferences.includes(current), current.controllable else {
+            guard let current = try readOutput(), preferences.includes(current), current.controllable else {
                 record("zeroCancelled", "当前设备不在保护名单或不支持音量控制")
                 refresh(); return
             }
@@ -357,7 +380,8 @@ public final class GuardController {
             catch let AudioOperationFailure.cancelled(message) {
                 record("zeroCancelled", message); policy.reset(); refresh(); return
             }
-            catch { writeFault = error.localizedDescription; throw error }
+            catch { automaticZero = nil; writeFault = error.localizedDescription; throw error }
+            automaticZero = nil
             lastAction = "已手动归零"; policy.reset(); writeFault = nil
             silencedZeroKey = current.selectionID
             refresh()
@@ -369,6 +393,8 @@ public final class GuardController {
             throw GuardError("当前无法调节系统音量")
         }
         defer { refresh() }
+        // A manual adjustment can replace the zero even if its final readback is still zero.
+        automaticZero = nil
         let updated = try audio.setOutputVolume(expected, percent: percent)
         if updated.volume != expected.volume {
             if updated.volume == 0 {
@@ -385,7 +411,7 @@ public final class GuardController {
               let saved = recovery, !saved.promptInvalidated, saved.id == promptID else { throw GuardError("恢复请求已失效") }
         let snapshot = try saved.originalVolume.restoring(toPercent: targetPercent)
         let current: OutputDevice?
-        do { current = try audio.currentDevice() }
+        do { current = try readOutput() }
         catch { phase = "restoreRead"; fail(error); throw error }
         guard let current, current.id == saved.zeroDevice.id,
               current.selectionID == saved.zeroDevice.selectionID, current.volume == 0,
@@ -396,10 +422,13 @@ public final class GuardController {
         }
         do { try audio.restore(current, snapshot: snapshot) }
         catch let AudioOperationFailure.cancelled(message) {
-            recovery = nil; recoveryEndReason = message; refresh(); throw GuardError(message)
+            automaticZero = nil; recovery = nil; recoveryEndReason = message; refresh(); throw GuardError(message)
         }
-        catch let AudioOperationFailure.preflight(error) { phase = "restoreRead"; fail(error); throw error }
-        catch { phase = "restoreWrite"; writeFault = error.localizedDescription; fail(error); throw error }
+        catch let AudioOperationFailure.preflight(error) {
+            automaticZero = nil; phase = "restoreRead"; fail(error); throw error
+        }
+        catch { automaticZero = nil; phase = "restoreWrite"; writeFault = error.localizedDescription; fail(error); throw error }
+        automaticZero = nil
         recovery = nil; recoveryMonitoringActive = false
         recoveryEndReason = "已确认恢复音量"
         lastAction = "已确认恢复音量"
@@ -414,9 +443,22 @@ public final class GuardController {
         lastAction = "已确认保持静音"
         policy.reset(); refresh()
     }
+    private func readOutput() throws -> OutputDevice? {
+        do {
+            let current = try audio.currentDevice()
+            if let record = automaticZero,
+               current.map({ record.matches($0, generation: audio.outputRouteGeneration) }) != true {
+                automaticZero = nil
+            }
+            return current
+        } catch {
+            automaticZero = nil
+            throw error
+        }
+    }
     private func reconcileOutput() throws {
         phase = "readDevice"
-        device = try audio.currentDevice()
+        device = try readOutput()
         let active = preferences.enabled && !sleeping && device.map {
             preferences.includes($0) && $0.controllable && $0.volume > 0 && !$0.muted
         } == true
@@ -537,6 +579,7 @@ public final class GuardController {
         guard running else { return }
         retryPending = delay > 0
         retryDeadline = delay > 0 ? now() + delay : nil
+        automaticZero = nil
         policy.reset(); invalidate(); audio.stop(); monitorActive = false
         recoveryMonitoringActive = false
         if preservingRecovery { recovery?.candidateSince = nil }

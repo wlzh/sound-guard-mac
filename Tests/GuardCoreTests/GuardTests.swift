@@ -40,7 +40,7 @@ private func speaker(_ volume: Float = 0.4, id: UInt32 = 1, uid: String = "speak
 
 final class PolicyTests: XCTestCase {
     func testStatusPresentation() {
-        XCTAssertEqual(GuardPresentation.headline(.zero, now: 0), "音量已归零")
+        XCTAssertEqual(GuardPresentation.headline(.zero, now: 0), "当前音量为 0%")
         XCTAssertEqual(GuardPresentation.headline(.playing, now: 0), "正在播放，保持音量")
         XCTAssertEqual(GuardPresentation.headline(.waiting(301), now: 0), "空闲中，约 6 分钟后归零")
         XCTAssertEqual(GuardPresentation.headline(.waiting(0), now: 1), "空闲中，约 1 分钟后归零")
@@ -272,6 +272,7 @@ private final class FakeAudio: AudioService {
     var onChange: (() -> Void)?
     var onSignalCheck: (() -> Void)?
     var signalRunID: UInt64 = 0
+    var outputRouteGeneration: UInt64 = 0
     var sourceWatchAvailable = true
     var sourceStampChanged = false
     var sourceReads = 0
@@ -292,6 +293,7 @@ private final class FakeAudio: AudioService {
     var zeroFailure: Error?, restoreFailure: Error?
     var failSnapshot = false
     var beforeZero: (() -> Void)?
+    var zeroSnapshot: VolumeSnapshot?
     func start() throws { starts += 1; if failStart { throw GuardError("start", retryable: transient) } }
     func stop() { stops += 1; monitored = nil }
     func currentDevice() throws -> OutputDevice? {
@@ -326,7 +328,7 @@ private final class FakeAudio: AudioService {
         guard device == expected else { throw GuardError("changed") }
         writes += 1; device = speaker(0, id: expected.id, uid: expected.uid, route: expected.route, builtIn: expected.builtInSpeaker)
         if failPostZeroRead { failRead = true }
-        return VolumeSnapshot(values: [expected.volume])
+        return zeroSnapshot ?? VolumeSnapshot(values: [expected.volume])
     }
     func setOutputVolume(_ expected: OutputDevice, percent: Int) throws -> OutputDevice {
         guard let device, device.id == expected.id, device.selectionID == expected.selectionID else {
@@ -405,6 +407,113 @@ final class ControllerTests: XCTestCase {
         XCTAssertEqual(try values.adjusting(toPercent: 0).values, [0, 0])
         XCTAssertEqual(try VolumeSnapshot(values: [0, 0]).adjusting(toPercent: 35).values, [0.35, 0.35])
         XCTAssertNil(try? values.adjusting(toPercent: 101))
+    }
+    func testMenuVolumePresentationDistinguishesScalarMuteAndAction() {
+        func show(_ device: OutputDevice, _ action: AutomaticVolumeAction? = nil) -> MenuVolumePresentation? {
+            MenuVolumePresentation(device: device, action: action)
+        }
+        XCTAssertEqual(show(speaker(0.41))?.value, "41%")
+        XCTAssertEqual(show(speaker(0.001))?.value, "1%")
+        XCTAssertEqual(show(speaker(0))?.value, "0%")
+        XCTAssertEqual(show(speaker(0))?.detail, "")
+        XCTAssertEqual(show(speaker(0.41, muted: true))?.value, "系统静音 · 设定音量 41%")
+        XCTAssertEqual(show(speaker(0, muted: true))?.value, "系统静音 · 设定音量 0%")
+        XCTAssertEqual(show(speaker(0, muted: true), .zero(previousVolume: 0.41))?.accessibilityValue,
+                       "系统静音 · 设定音量 0%，卫士超时自动调零 · 调零前 41%")
+        XCTAssertEqual(show(speaker(0.41, muted: true), .mute(previousVolume: 0.41))?.detail,
+                       "卫士超时自动静音 · 静音前 41%")
+        XCTAssertEqual(show(speaker(0), .mute(previousVolume: 0))?.detail, "")
+        XCTAssertEqual(show(speaker(0.41, muted: true), .mute(previousVolume: 0.7))?.detail, "")
+        XCTAssertEqual(show(speaker(0.41, muted: true), .zero(previousVolume: 0.7))?.detail, "")
+        XCTAssertEqual(show(speaker(0), .zero(previousVolume: .nan))?.detail, "")
+        XCTAssertNil(show(speaker(.nan), .zero(previousVolume: 0.4)))
+    }
+    func testMenuAutomaticZeroSurvivesMuteAndIsIndependentOfRecovery() {
+        audio.device = speaker(0.64)
+        audio.zeroSnapshot = VolumeSnapshot(values: [0.23, 0.64])
+        controller.start(); time = 300; scheduler.action?()
+        XCTAssertFalse(controller.recoveryContextRetained)
+        XCTAssertEqual(controller.menuVolumeAction, .zero(previousVolume: 0.64))
+        audio.device = speaker(0, muted: true); audio.onChange?()
+        XCTAssertTrue(controller.device?.muted == true)
+        XCTAssertEqual(controller.menuVolumeAction, .zero(previousVolume: 0.64))
+        audio.device = speaker(0); audio.onChange?()
+        XCTAssertEqual(controller.menuVolumeAction, .zero(previousVolume: 0.64))
+        audio.device = speaker(0.18, muted: true); audio.onChange?()
+        XCTAssertNil(controller.menuVolumeAction)
+        audio.device = speaker(0); audio.onChange?()
+        XCTAssertNil(controller.menuVolumeAction)
+    }
+    func testMenuAutomaticZeroClearsAfterRestoreOrManualVolume() throws {
+        armRecovery()
+        let expected = AutomaticVolumeAction.zero(previousVolume: speaker().volume)
+        XCTAssertEqual(controller.menuVolumeAction, expected)
+        guard let promptID = controller.recoveryPromptID else { throw GuardError("missing recovery prompt") }
+        try controller.restoreVolume(for: promptID, targetPercent: 37)
+        XCTAssertEqual(controller.device?.volume, 0.37)
+        XCTAssertNil(controller.menuVolumeAction)
+        time += 300; scheduler.action?()
+        XCTAssertEqual(controller.menuVolumeAction, .zero(previousVolume: 0.37))
+        guard let nextPrompt = controller.recoveryPromptID else { throw GuardError("missing next recovery prompt") }
+        controller.keepSilent(for: nextPrompt)
+        XCTAssertFalse(controller.recoveryContextRetained)
+        XCTAssertEqual(controller.menuVolumeAction, .zero(previousVolume: 0.37))
+        guard let zero = controller.device else { throw GuardError("missing zero device") }
+        try controller.adjustOutputVolume(for: zero, percent: 23)
+        guard let raised = controller.device else { throw GuardError("missing raised device") }
+        try controller.adjustOutputVolume(for: raised, percent: 0)
+        XCTAssertNil(controller.menuVolumeAction)
+        XCTAssertEqual(controller.device?.volume, 0)
+        audio.device = speaker(0.5); controller.refresh()
+        time += 300; scheduler.action?()
+        XCTAssertEqual(controller.menuVolumeAction, .zero(previousVolume: 0.5))
+        guard let staleZero = controller.device else { throw GuardError("missing zero device") }
+        audio.device = speaker(0.6)
+        try controller.adjustOutputVolume(for: staleZero, percent: 0)
+        XCTAssertNil(controller.menuVolumeAction)
+    }
+    func testMenuAutomaticZeroExpiresAfterOutputContinuityBreak() {
+        let breaks: [() -> Void] = [
+            { self.audio.device = speaker(0, id: 2) },
+            { self.audio.device = speaker(0, uid: "different-uid") },
+            { self.audio.device = speaker(0, route: "different-route") },
+            { self.audio.device = nil },
+            { self.audio.outputRouteGeneration += 1 },
+            { self.controller.setSleeping(true); self.controller.setSleeping(false) },
+            { self.audio.failRead = true }
+        ]
+        for breakContinuity in breaks {
+            controller.stop()
+            audio.device = speaker(); audio.failRead = false
+            controller.start(); time += 300; scheduler.action?()
+            XCTAssertNotNil(controller.menuVolumeAction)
+            breakContinuity()
+            controller.refresh()
+            XCTAssertNil(controller.menuVolumeAction)
+            audio.failRead = false; audio.device = speaker(0)
+            controller.retry()
+            time += 3; scheduler.action?(); controller.refresh()
+            XCTAssertNil(controller.menuVolumeAction)
+        }
+    }
+    func testMenuDoesNotInferSourceFromImplicitRecoveryOrWriteFailure() {
+        var p = Preferences()
+        p.recoveryPromptEnabled = true
+        controller.configure(p)
+        audio.device = speaker(0); controller.start()
+        XCTAssertTrue(controller.recoveryImplicit)
+        XCTAssertNil(controller.menuVolumeAction)
+        audio.device = speaker(); audio.failPostZeroRead = true; audio.transient = true
+        controller.refresh(); time += 300; scheduler.action?()
+        XCTAssertTrue(controller.recoveryContextRetained)
+        XCTAssertNil(controller.menuVolumeAction)
+        audio.failRead = false; audio.failPostZeroRead = false
+        time += 3; scheduler.action?()
+        XCTAssertTrue(controller.recoveryContextRetained)
+        XCTAssertNil(controller.menuVolumeAction)
+        audio.device = speaker(); audio.failWrite = true
+        controller.refresh(); time += 300; scheduler.action?()
+        XCTAssertNil(controller.menuVolumeAction)
     }
     private func completeRecoveryConfirmation() {
         guard let deadline = scheduler.deadline, let action = scheduler.action else {
@@ -1465,6 +1574,11 @@ let suites: [(XCTestCase, [(String, () throws -> Void)])] = [
         ("menu volume and manual zero", controllerTests.testMenuVolumeWorksFromZeroAndManualZeroSuppressesRecovery),
         ("menu volume mute and route", controllerTests.testMenuVolumePreservesMuteOnExcludedDeviceAndRejectsStaleRoute),
         ("menu volume channel scaling", controllerTests.testMenuVolumeChannelScaling),
+        ("menu volume presentation", controllerTests.testMenuVolumePresentationDistinguishesScalarMuteAndAction),
+        ("menu automatic zero and mute overlay", controllerTests.testMenuAutomaticZeroSurvivesMuteAndIsIndependentOfRecovery),
+        ("menu automatic zero restore and manual volume", controllerTests.testMenuAutomaticZeroClearsAfterRestoreOrManualVolume),
+        ("menu automatic zero output continuity", controllerTests.testMenuAutomaticZeroExpiresAfterOutputContinuityBreak),
+        ("menu no source from implicit recovery or failures", controllerTests.testMenuDoesNotInferSourceFromImplicitRecoveryOrWriteFailure),
         ("zero cancellation reconciliation", controllerTests.testZeroCancellationReconcilesWithoutFaultLatch),
         ("zero preflight read retry", controllerTests.testZeroPreflightReadCanRetryWithoutWriteLatch),
         ("manual zero read and exclusion", controllerTests.testManualZeroReadFailureRetriesAndExcludedDoesNotLatch),

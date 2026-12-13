@@ -12,7 +12,8 @@ extension AppDelegate {
                 ? "检测暂时中断，自动重试第 \(max(1, controller.automaticRetryCount)) 次"
                 : "等待系统音频资源释放"
         }
-        return (GuardPresentation.headline(displayState, now: ProcessInfo.processInfo.systemUptime), detail)
+        let headlineState: GuardState = displayState == .zero && displayDevice?.muted == true ? .muted : displayState
+        return (GuardPresentation.headline(headlineState, now: ProcessInfo.processInfo.systemUptime), detail)
     }
     func menuWillOpen(_ menu: NSMenu) {
         if previewState == nil { controller.refresh() }
@@ -62,7 +63,8 @@ extension AppDelegate {
         guard let menu = openStatusMenu else { return }
         let (headline, detail) = menuStatus
         (menu.items.first?.view as? MenuHeaderView)?.update(headline: headline, detail: detail)
-        (menu.items.dropFirst().first?.view as? MenuVolumeView)?.update(device: displayDevice, state: displayState)
+        (menu.items.dropFirst().first?.view as? MenuVolumeView)?.update(device: displayDevice, state: displayState,
+            action: previewState == nil ? controller.menuVolumeAction : previewVolumeAction)
         menu.items.first { $0.action == #selector(zeroNow) }?.isEnabled =
             displayState != .retrying && displayState != .sleeping &&
             (displayDevice.map { controller.preferences.includes($0) && $0.controllable && $0.volume > 0 } ?? false)
@@ -71,7 +73,7 @@ extension AppDelegate {
         guard let view = sender.superview as? MenuVolumeView, sender.isEnabled,
               let device = displayDevice, view.matches(device) else { return }
         let percent = Int(sender.doubleValue.rounded())
-        guard percent != MenuVolumeView.percent(device.volume) else { return }
+        guard percent != MenuVolumePresentation.percent(device.volume) else { return }
         do { try controller.adjustOutputVolume(for: device, percent: percent) }
         catch { view.showWriteFailure(error.localizedDescription) }
     }
@@ -101,22 +103,25 @@ extension AppDelegate {
 final class MenuVolumeView: NSView {
     let slider: NSSlider
     let value = NSTextField(labelWithString: "")
+    let detail = NSTextField(labelWithString: "")
     private let initialDevice: OutputDevice?
     private var blocked = false
 
     init(device: OutputDevice?, target: AnyObject?, action: Selector?) {
         initialDevice = device
         slider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: target, action: action)
-        super.init(frame: NSRect(x: 0, y: 0, width: 316, height: 53))
+        super.init(frame: NSRect(x: 0, y: 0, width: 316, height: 69))
         widthAnchor.constraint(equalToConstant: 316).isActive = true
-        heightAnchor.constraint(equalToConstant: 53).isActive = true
+        heightAnchor.constraint(equalToConstant: 69).isActive = true
         let label = UI.label("系统音量", size: 13, weight: .medium)
         value.alignment = .right
         value.textColor = .secondaryLabelColor
         value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        detail.textColor = .secondaryLabelColor
+        detail.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         slider.isContinuous = true
         slider.setAccessibilityLabel("系统音量")
-        for view in [label, value, slider] {
+        for view in [label, value, slider, detail] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -125,22 +130,21 @@ final class MenuVolumeView: NSView {
             label.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             value.firstBaselineAnchor.constraint(equalTo: label.firstBaselineAnchor),
             value.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            value.widthAnchor.constraint(equalToConstant: 174),
+            value.widthAnchor.constraint(equalToConstant: 218),
             slider.leadingAnchor.constraint(equalTo: label.leadingAnchor),
             slider.trailingAnchor.constraint(equalTo: value.trailingAnchor),
-            slider.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 4)
+            slider.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 4),
+            detail.topAnchor.constraint(equalTo: slider.bottomAnchor, constant: 2),
+            detail.leadingAnchor.constraint(equalTo: label.leadingAnchor),
+            detail.trailingAnchor.constraint(equalTo: value.trailingAnchor)
         ])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    static func percent(_ volume: Float) -> Int {
-        guard volume.isFinite, volume > 0 else { return 0 }
-        return max(1, Int((min(1, volume) * 100).rounded()))
-    }
     func matches(_ device: OutputDevice) -> Bool {
         device.id == initialDevice?.id && device.selectionID == initialDevice?.selectionID
     }
-    func update(device: OutputDevice?, state: GuardState) {
+    func update(device: OutputDevice?, state: GuardState, action: AutomaticVolumeAction? = nil) {
         guard !blocked else { return }
         if let device, !matches(device), initialDevice != nil {
             showUnavailable("设备已切换，请重新打开菜单")
@@ -152,14 +156,16 @@ final class MenuVolumeView: NSView {
         }
         if case .fault = state { showUnavailable("暂不可调节"); return }
         guard let device else { showUnavailable("无可用输出"); return }
-        guard device.controllable, device.volume.isFinite else { showUnavailable("此设备不支持调节"); return }
+        guard let presentation = MenuVolumePresentation(device: device, action: action) else {
+            showUnavailable(device.muted ? "系统静音 · 设定音量未知" : "此设备不支持调节"); return
+        }
         guard matches(device) else { showUnavailable("请重新打开菜单"); return }
-        let percent = Self.percent(device.volume)
         slider.isEnabled = true
         slider.isHidden = false
-        if Int(slider.doubleValue.rounded()) != percent { slider.doubleValue = Double(percent) }
-        value.stringValue = device.muted ? "已静音 · \(percent)%" : "\(percent)%"
-        slider.setAccessibilityValueDescription(value.stringValue)
+        if Int(slider.doubleValue.rounded()) != presentation.percent { slider.doubleValue = Double(presentation.percent) }
+        value.stringValue = presentation.value
+        detail.stringValue = presentation.detail
+        slider.setAccessibilityValueDescription(presentation.accessibilityValue)
         slider.toolTip = device.muted ? "调节音量不会解除系统静音" : nil
     }
     func showWriteFailure(_ message: String) {
@@ -171,5 +177,8 @@ final class MenuVolumeView: NSView {
         slider.isEnabled = false
         slider.isHidden = true
         value.stringValue = message
+        detail.stringValue = ""
+        slider.setAccessibilityValueDescription(message)
+        slider.toolTip = nil
     }
 }

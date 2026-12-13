@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var previewDevices: [OutputDevice]?
     var previewCurrent: OutputDevice?
     var previewState: GuardState?
+    var previewVolumeAction: AutomaticVolumeAction?
     var displayDevice: OutputDevice? { previewCurrent ?? controller.device }
     var displayState: GuardState { previewState ?? controller.state }
 

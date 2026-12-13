@@ -8,6 +8,7 @@ public final class SystemAudio: AudioService {
     public var onChange: (() -> Void)?
     public var onSignalCheck: (() -> Void)?
     public private(set) var signalRunID: UInt64 = 0
+    public private(set) var outputRouteGeneration: UInt64 = 0
     public private(set) var sourceCheckCount = 0
     private let system = AudioObjectID(kAudioObjectSystemObject)
     private let baseline = Listeners()
@@ -43,9 +44,11 @@ public final class SystemAudio: AudioService {
         ], changed: { [weak self] property in
             guard let self else { return }
             if property.selector == kAudioHardwarePropertyServiceRestarted {
+                self.outputRouteGeneration &+= 1
                 self.outputListeners.clear(); self.processListeners.clear()
                 self.dropTap()
             } else if property.selector == kAudioHardwarePropertyDefaultOutputDevice {
+                self.outputRouteGeneration &+= 1
                 self.dropTap()
             }
             self.changed()
@@ -141,6 +144,7 @@ public final class SystemAudio: AudioService {
                 case kAudioDevicePropertyDataSource, kAudioDevicePropertyJackIsConnected,
                      kAudioDevicePropertyStreams, kAudioDevicePropertyDeviceIsAlive,
                      kAudioStreamPropertyVirtualFormat, kAudioStreamPropertyTerminalType:
+                    self.outputRouteGeneration &+= 1
                     self.dropTap()
                 default: break
                 }

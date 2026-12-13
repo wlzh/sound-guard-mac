@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.13]
+
+- 展开菜单分别显示当前音量百分比、系统静音及其设定音量，以及卫士超时自动调零前的真实音量。来源不明的 0% 不标为手动或自动。
+- 自动调零归因仅使用当前输出设备和路由的有效内存记录；系统静音可与自动调零叠加，不影响原有恢复逻辑。不新增静音写入、轮询或权限；保留 build 28 的恢复弹窗修复。
+
 ## [0.4.12]
 
 - 修复恢复提醒弹窗"后台不显示"：菜单栏（accessory）应用未激活时，面板原 `moveToActiveSpace` 只会把窗口留在 App 自己的不可见 Space 上下文——面板真实创建、检测与 60 秒超时都正常，但用户永远看不到（0.4.11 build 27 实测六连，仅 App 恰被激活时才可见）。现改为 `canJoinAllSpaces + fullScreenAuxiliary`，配合既有 `orderFrontRegardless` 在任何 Space（含全屏应用所在 Space）直接上屏；`.nonactivatingPanel` 保留，弹窗不抢焦点，无需激活 App。

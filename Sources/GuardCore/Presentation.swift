@@ -1,9 +1,40 @@
 import Foundation
 
+public enum AutomaticVolumeAction: Equatable {
+    case zero(previousVolume: Float)
+    case mute(previousVolume: Float)
+}
+
+public struct MenuVolumePresentation {
+    public let percent: Int
+    public let value: String
+    public let detail: String
+    public var accessibilityValue: String { detail.isEmpty ? value : "\(value)，\(detail)" }
+
+    public static func percent(_ volume: Float) -> Int {
+        guard volume.isFinite, volume > 0 else { return 0 }
+        return max(1, Int((min(1, volume) * 100).rounded()))
+    }
+
+    public init?(device: OutputDevice, action: AutomaticVolumeAction?) {
+        guard device.controllable, device.volume.isFinite, (0...1).contains(device.volume) else { return nil }
+        percent = Self.percent(device.volume)
+        value = device.muted ? "系统静音 · 设定音量 \(percent)%" : "\(percent)%"
+        switch action {
+        case .zero(let previous) where device.volume == 0 && previous.isFinite && previous > 0 && previous <= 1:
+            detail = "卫士超时自动调零 · 调零前 \(Self.percent(previous))%"
+        case .mute(let previous) where device.muted && previous == device.volume:
+            detail = "卫士超时自动静音 · 静音前 \(Self.percent(previous))%"
+        default:
+            detail = ""
+        }
+    }
+}
+
 public enum GuardPresentation {
     public static func headline(_ state: GuardState, now: TimeInterval) -> String {
         switch state {
-        case .zero: return "音量已归零"
+        case .zero: return "当前音量为 0%"
         case .muted: return "系统已静音"
         case .playing: return "正在播放，保持音量"
         case .waiting(let deadline): return "空闲中，约 \(max(1, Int(ceil((deadline - now) / 60)))) 分钟后归零"
