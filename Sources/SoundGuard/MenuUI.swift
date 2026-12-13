@@ -20,6 +20,8 @@ extension AppDelegate {
         let volumeView = MenuVolumeView(device: displayDevice, target: self, action: #selector(adjustMenuVolume(_:)))
         volume.view = volumeView
         menu.addItem(volume); menu.addItem(.separator())
+        let manual = item("恢复音量…", #selector(openManualRecovery), in: menu)
+        manual.isHidden = true
         item("自动保护", #selector(toggleEnabled), in: menu).state = controller.preferences.enabled ? .on : .off
         item("立即归零", #selector(zeroNow), in: menu)
         let delay = NSMenuItem(title: "空闲时长：\(controller.preferences.minutes) 分钟", action: nil, keyEquivalent: "")
@@ -60,10 +62,17 @@ extension AppDelegate {
     func updateOpenStatusMenu() {
         guard let menu = openStatusMenu else { return }
         updateMenuHeader(in: menu)
+        if let manual = menu.items.first(where: { $0.action == #selector(openManualRecovery) }) {
+            let target = controller.pendingRestorePercent
+            manual.isHidden = target == nil
+            manual.isEnabled = target != nil
+            if let target { manual.title = "恢复音量（\(target)）…" }
+        }
         menu.items.first { $0.action == #selector(zeroNow) }?.isEnabled =
             displayState != .retrying && displayState != .sleeping &&
             (displayDevice.map { controller.preferences.includes($0) && $0.controllable && $0.volume > 0 } ?? false)
     }
+    @objc private func openManualRecovery() { controller.requestManualRecovery() }
     func stopMenuCountdown() {
         menuCountdownTimer?.invalidate()
         menuCountdownTimer = nil

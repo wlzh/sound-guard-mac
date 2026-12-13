@@ -62,7 +62,20 @@ if ! /bin/mv "$stage/next.app" "$installed"; then
 fi
 /usr/bin/open -gj "$installed" --args --accept-upgrade "$token"
 wait "$helper"
-"$installed/$executable" --status > "$stage/after.json"
+# LaunchServices can return before the new instance finishes Core Audio setup.
+status_ready=false
+for attempt in {1..6}; do
+    if "$installed/$executable" --status > "$stage/after.json" 2> "$stage/status-error.log" &&
+       [[ "$(json "$stage/after.json" build)" == "$target_build" ]]; then
+        status_ready=true
+        break
+    fi
+    sleep 1
+done
+if [[ "$status_ready" != true ]]; then
+    print -u2 "未能核实新进程状态；请复核 --status，旧安装包仍在 $stage/previous.app。"
+    exit 1
+fi
 [[ "$(json "$stage/after.json" build)" == "$target_build" ]]
 new_pid=$(json "$stage/after.json" pid)
 [[ "$new_pid" != "$pid" && "$(pgrep -f '^/Applications/Sound Guard.app/Contents/MacOS/SoundGuard( |$)')" == "$new_pid" ]]

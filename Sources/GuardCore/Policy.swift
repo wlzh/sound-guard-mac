@@ -1,8 +1,8 @@
 import Foundation
 
 public enum AppVersion {
-    public static let current = "0.4.16"
-    public static let build = "32"
+    public static let current = "0.4.17"
+    public static let build = "33"
 }
 
 public struct Preferences: Codable, Equatable {
@@ -171,12 +171,19 @@ public struct RecoveryPrompt: Equatable {
     public let volume: Float
     public let processes: [PlaybackProcess]
     public let timeout: TimeInterval
-    /// False when the suggested volume is a default rather than the remembered pre-zero level.
+    public let currentVolume: Float
+    public let manual: Bool
+    /// False when the suggested volume is a default rather than a verified pre-zero level.
     public let originalVolumeKnown: Bool
     public init(id: UUID, deviceName: String, volume: Float, processes: [PlaybackProcess], timeout: TimeInterval,
-                originalVolumeKnown: Bool = true) {
+                originalVolumeKnown: Bool = true, currentVolume: Float = 0, manual: Bool = false) {
         self.id = id; self.deviceName = deviceName; self.volume = volume
         self.processes = processes; self.timeout = timeout; self.originalVolumeKnown = originalVolumeKnown
+        self.currentVolume = currentVolume; self.manual = manual
+    }
+    public static func percentText(_ volume: Float) -> String {
+        guard volume.isFinite, (0...1).contains(volume) else { return "未知" }
+        return volume > 0 && volume < 0.01 ? "<1%" : "\(Int((volume * 100).rounded()))%"
     }
 }
 public enum GuardState: Equatable {

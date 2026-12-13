@@ -114,6 +114,10 @@ final class RecoveryVolumeSlider: NSSlider {
     }
 }
 
+final class RecoveryPanel: NSPanel {
+    override func cancelOperation(_ sender: Any?) { performClose(sender) }
+}
+
 final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
     var isPanelVisible: Bool { panel?.isVisible == true }
     private var panel: NSPanel?
@@ -126,24 +130,18 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
     private var restoreButton: NSButton?
     private var resetButton: NSButton?
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
-    private var originalVolumeText: String {
-        let percent = (prompt?.volume ?? 0) * 100
-        return percent < 1 ? "<1%" : "\(Int(percent.rounded()))%"
-    }
+    private var originalVolumeText: String { RecoveryPrompt.percentText(prompt?.volume ?? 0) }
     private var prompt: RecoveryPrompt?
     private var countdown: NSTextField?
-    /// App identity offered by this prompt's "不再提醒" link; nil when the source cannot be identified.
-    private var ignoreDescriptor: IgnoredRecoveryApp?
     var onRestore: ((RecoveryPrompt, Int?) -> Void)?
-    var onKeepSilent: ((RecoveryPrompt) -> Void)?
-    var onIgnoreApp: ((RecoveryPrompt, IgnoredRecoveryApp) -> Void)?
+    var onKeepSilent: ((RecoveryPrompt, GuardController.SilenceScope) -> Void)?
     var currentPanel: NSPanel? { panel }
     var currentPromptID: UUID? { prompt?.id }
 
     func show(_ prompt: RecoveryPrompt) {
         close()
         self.prompt = prompt; deadline = now() + prompt.timeout
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 350),
+        let panel = RecoveryPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 432),
             styleMask: [.titled, .closable, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered, defer: false)
         panel.title = "声音守卫"; panel.titleVisibility = .hidden; panel.titlebarAppearsTransparent = true
@@ -159,28 +157,20 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false; panel.delegate = self
         if let closeButton = panel.standardWindowButton(.closeButton) {
-            closeButton.toolTip = "暂时关闭；下次播放仍会提醒"
-            closeButton.setAccessibilityLabel("暂时关闭恢复提示；下次播放仍会提醒")
+            closeButton.toolTip = "仅关闭此窗口；不改变提醒设置"
+            closeButton.setAccessibilityLabel("关闭恢复提示，不改变提醒设置")
         }
 
-        let descriptor = prompt.processes.compactMap { PlaybackScreenLocator.appDescriptor(for: $0) }.first
-        ignoreDescriptor = descriptor
-        let appName = descriptor?.name ?? PlaybackScreenLocator.appName(for: prompt.processes)
-        let eyebrow = UI.label("声音守卫 · 播放保护", size: 11, weight: .medium, color: .secondaryLabelColor)
-        var sourceLine: NSView = UI.label("\(appName) 已开始播放", size: 12, color: .secondaryLabelColor)
-        if let descriptor {
-            let sourceLabel = UI.label("\(appName) 已开始播放", size: 12, color: .secondaryLabelColor)
-            sourceLabel.maximumNumberOfLines = 1; sourceLabel.lineBreakMode = .byTruncatingTail
-            sourceLabel.cell?.truncatesLastVisibleLine = true; sourceLabel.cell?.wraps = false
-            sourceLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            sourceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            let ignore = UI.link("不再提醒", target: self, action: #selector(ignoreApp))
-            ignore.setAccessibilityLabel("不再提醒 \(descriptor.name) 的播放")
-            ignore.toolTip = "把「\(descriptor.name)」加入恢复提示例外名单：本提示关闭、音量保持 0，该 App 今后播放不再提醒；可在设置的“恢复提示应用”中移除。"
-            let row = UI.stack([sourceLabel, NSView(), ignore], vertical: false, spacing: 6)
-            row.widthAnchor.constraint(lessThanOrEqualToConstant: 326).isActive = true
-            sourceLine = row
+        var sourceNames: [String] = []
+        for process in prompt.processes {
+            let name = PlaybackScreenLocator.appDescriptor(for: process)?.name ??
+                process.name ?? PlaybackScreenLocator.appName(for: [process])
+            if !sourceNames.contains(name) { sourceNames.append(name) }
         }
+        let source = prompt.manual ? "来自菜单栏手动打开" :
+            "播放来源：\(sourceNames.isEmpty ? "某个 App" : sourceNames.joined(separator: "、"))"
+        let eyebrow = UI.label("声音守卫 · 播放保护", size: 11, weight: .medium, color: .secondaryLabelColor)
+        let sourceLine = summaryLabel(source, width: 326)
         let heading = UI.stack([
             UI.image(BrandAssets.icon(size: 42), size: 42),
             UI.stack([eyebrow, UI.label("要恢复声音吗？", size: 17, weight: .semibold),
@@ -191,7 +181,10 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         self.volumeLabel = volume
         volume.font = .monospacedDigitSystemFont(ofSize: 24, weight: .semibold)
         volume.alignment = .right
-        let summary = UI.row(title: "恢复音量", detail: prompt.deviceName, control: volume)
+        let deviceLine = summaryLabel("输出：\(prompt.deviceName)", width: 350)
+        let current = UI.row(title: "当前系统音量", control:
+            UI.label(RecoveryPrompt.percentText(prompt.currentVolume), size: 17, weight: .semibold))
+        let summary = UI.row(title: "恢复目标", control: volume)
         let slider = RecoveryVolumeSlider(value: Double(max(1, originalPercent)), minValue: 1, maxValue: 100,
                                           target: self, action: #selector(volumeChanged(_:)))
         slider.isContinuous = true
@@ -203,28 +196,36 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         self.slider = slider
         let reset = NSButton(title: "还原", target: self, action: #selector(resetVolume))
         reset.bezelStyle = .inline; reset.isEnabled = false
-        reset.setAccessibilityLabel("选择归零前的原始音量，不立即出声")
+        reset.setAccessibilityLabel("还原为初始恢复目标，不立即出声")
         self.resetButton = reset
         let endpoints = UI.stack([UI.label("1%", size: 11, color: .secondaryLabelColor), NSView(),
                                   UI.label("100%", size: 11, color: .secondaryLabelColor)], vertical: false)
-        let originalText = prompt.originalVolumeKnown ? "归零前 \(originalVolumeText)" : "未记录归零前音量，建议 \(originalVolumeText)"
+        let originalText = prompt.originalVolumeKnown ? "调零前 \(originalVolumeText)" : "未记录调零前音量，建议 \(originalVolumeText)"
         let original = UI.stack([UI.label(originalText, size: 11, color: .secondaryLabelColor),
                                  NSView(), reset], vertical: false)
         let controls = UI.stack([slider, endpoints, original], spacing: 3)
         for row in [endpoints, original] { row.widthAnchor.constraint(equalTo: controls.widthAnchor).isActive = true }
         slider.widthAnchor.constraint(equalTo: controls.widthAnchor).isActive = true
-        let card = UI.group([summary, controls], width: 380)
+        let readings = UI.stack([deviceLine, current, summary], spacing: 3)
+        for row in [current, summary] { row.widthAnchor.constraint(equalTo: readings.widthAnchor).isActive = true }
+        let card = UI.group([readings, controls], width: 380)
         let countdown = UI.label("", size: 12, weight: .medium, color: .secondaryLabelColor)
         self.countdown = countdown
-        let keep = UI.actionButton("保持静音，不再提醒", target: self, action: #selector(keepSilent), width: 185)
-        keep.setAccessibilityLabel("保持静音，并且不再提醒本次自动归零")
+        let keep = UI.actionButton("本次保持静音", target: self, action: #selector(keepSilent), width: 185)
+        keep.setAccessibilityHelp("这段连续播放不再弹窗；持续停止后，新播放仍会提醒。")
+        let round = UI.actionButton("保持静音且本轮不再提醒", target: self, action: #selector(silenceRound), width: 380)
+        round.setAccessibilityHelp("仅当前设备的这轮零音量，不修改应用例外或永久设置。")
         let restore = UI.actionButton("恢复到 \(originalVolumeText)", target: self,
                                       action: #selector(restore), primary: true, width: 185)
         restore.setAccessibilityLabel("确认恢复系统音量至 \(originalVolumeText)")
         self.restoreButton = restore
         let actions = UI.stack([keep, restore], vertical: false, spacing: 10)
-        let hint = UI.label("滑动仅选择音量，确认后才会出声。", size: 11, color: .secondaryLabelColor)
-        let body = UI.stack([heading, card, hint, countdown, actions], spacing: 10)
+        let hint = UI.stack([
+            UI.label("本次：连续播放不再弹；停稳后重播仍提醒。", size: 11, color: .secondaryLabelColor),
+            UI.label(prompt.originalVolumeKnown ? "本轮：只限当前设备这次 0%；稍后可从菜单恢复。" :
+                "本轮：只限当前设备这次 0%；稍后可用菜单音量滑块。", size: 11, color: .secondaryLabelColor)
+        ], spacing: 3)
+        let body = UI.stack([heading, card, countdown, actions, round, hint], spacing: 12)
         actions.alignment = .centerY
         body.translatesAutoresizingMaskIntoConstraints = false
         let root = NativeSurface(); panel.contentView = root; root.addSubview(body)
@@ -235,20 +236,37 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
             body.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18),
             actions.trailingAnchor.constraint(equalTo: body.trailingAnchor)
         ])
+        panel.defaultButtonCell = nil
+        panel.initialFirstResponder = keep
+        slider.nextKeyView = reset
+        reset.nextKeyView = keep
+        keep.nextKeyView = restore
+        restore.nextKeyView = round
+        round.nextKeyView = slider
         self.panel = panel; updateCountdown()
         let screen = PlaybackScreenLocator.screen(for: prompt.processes)
         let visible = screen.visibleFrame
-        panel.setFrameOrigin(NSPoint(x: visible.maxX - panel.frame.width - 18,
-                                     y: visible.maxY - panel.frame.height - 18))
+        panel.setFrameOrigin(NSPoint(x: max(visible.minX, visible.maxX - panel.frame.width - 18),
+                                     y: max(visible.minY, visible.maxY - panel.frame.height - 18)))
         panel.orderFrontRegardless()
         timer = Timer.scheduledTimer(timeInterval: 1, target: self, selector: #selector(updateCountdown),
                                      userInfo: nil, repeats: true)
         RunLoop.main.add(timer!, forMode: .common)
     }
 
+    private func summaryLabel(_ text: String, width: CGFloat) -> NSTextField {
+        let label = UI.label(text, size: 12, color: .secondaryLabelColor)
+        label.maximumNumberOfLines = 1; label.lineBreakMode = .byTruncatingTail
+        label.cell?.truncatesLastVisibleLine = true
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.widthAnchor.constraint(lessThanOrEqualToConstant: width).isActive = true
+        label.toolTip = text; label.setAccessibilityLabel(text)
+        return label
+    }
+
     @objc func updateCountdown() {
         let remaining = max(0, Int(ceil(deadline - (trackingStarted ?? now()))))
-        countdown?.stringValue = "还剩 \(remaining) 秒 · 超时后关闭，下次播放仍提醒"
+        countdown?.stringValue = "还剩 \(remaining) 秒 · 超时只关闭，不改变提醒设置"
         if remaining == 0 && trackingStarted == nil { close() }
     }
     func setTracking(_ tracking: Bool) {
@@ -276,13 +294,11 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         resetButton?.isEnabled = selectedPercent != nil
     }
     func expireForTesting() { deadline = 0; updateCountdown() }
-    @objc private func keepSilent() {
-        guard let prompt else { close(); return }
-        close(); onKeepSilent?(prompt)
-    }
-    @objc private func ignoreApp() {
-        guard let prompt, let descriptor = ignoreDescriptor else { close(); return }
-        close(); onIgnoreApp?(prompt, descriptor)
+    @objc private func keepSilent() { chooseSilence(.playback) }
+    @objc private func silenceRound() { chooseSilence(.zeroRound) }
+    private func chooseSilence(_ scope: GuardController.SilenceScope) {
+        guard let prompt else { return }
+        close(); onKeepSilent?(prompt, scope)
     }
     @objc private func restore() {
         guard let prompt else { close(); return }
@@ -298,6 +314,6 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
     }
     private func clearSelection() {
         prompt = nil; countdown = nil; trackingStarted = nil; selectedPercent = nil
-        slider = nil; volumeLabel = nil; restoreButton = nil; resetButton = nil; ignoreDescriptor = nil
+        slider = nil; volumeLabel = nil; restoreButton = nil; resetButton = nil
     }
 }

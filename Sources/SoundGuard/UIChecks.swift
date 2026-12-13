@@ -268,10 +268,10 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(NSScreen.screens.contains(PlaybackScreenLocator.screen(for: [PlaybackProcess(pid: 0)], accessibilityTrusted: false)))
     let recoveryPrompt = RecoveryPrompt(id: UUID(), deviceName: "内建扬声器", volume: 0.25,
         processes: [PlaybackProcess(pid: 0)], timeout: 60)
-    var restored = false; var keptSilent = false
+    var restored = false; var silenceScope: GuardController.SilenceScope?
     var selectedTarget: Int?
     delegate.recoveryPresenter.onRestore = { _, target in restored = true; selectedTarget = target }
-    delegate.recoveryPresenter.onKeepSilent = { _ in keptSilent = true }
+    delegate.recoveryPresenter.onKeepSilent = { _, scope in silenceScope = scope }
     delegate.recoveryPresenter.show(recoveryPrompt)
     let recoveryPanel = delegate.recoveryPresenter.currentPanel!
     recoveryPanel.appearance = NSAppearance(named: .aqua); recoveryPanel.contentView?.layoutSubtreeIfNeeded()
@@ -282,23 +282,33 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(recoveryPanel.collectionBehavior == [.canJoinAllSpaces, .fullScreenAuxiliary])
     precondition(recoveryPanel.isMovableByWindowBackground && recoveryPanel.isMovable)
     precondition((recoveryPanel.contentView as? NativeSurface)?.mouseDownCanMoveWindow == true)
-    precondition(recoveryPanel.frame.size == NSSize(width: 420, height: 350))
+    precondition(recoveryPanel.frame.width == 420 && (430...480).contains(recoveryPanel.frame.height),
+                 "recovery panel size: \(recoveryPanel.frame.size)")
     let closeButton = recoveryPanel.standardWindowButton(.closeButton)!
-    precondition(closeButton.toolTip == "暂时关闭；下次播放仍会提醒")
+    precondition(closeButton.toolTip == "仅关闭此窗口；不改变提醒设置")
     let recoveryViews = descendants(recoveryPanel.contentView!)
     precondition(recoveryViews.compactMap { $0 as? NSImageView }.contains { $0.image != nil })
     let recoveryLabels = recoveryViews.compactMap { $0 as? NSTextField }.map(\.stringValue)
-    precondition(recoveryLabels.contains("声音守卫 · 播放保护") && recoveryLabels.contains("要恢复声音吗？") && recoveryLabels.contains("某个 App 已开始播放"))
+    precondition(recoveryLabels.contains("声音守卫 · 播放保护") && recoveryLabels.contains("要恢复声音吗？") && recoveryLabels.contains("播放来源：某个 App"))
+    precondition(recoveryLabels.contains("当前系统音量") && recoveryLabels.contains("0%"))
+    precondition(recoveryLabels.contains("恢复目标") && recoveryLabels.contains("调零前 25%"))
     precondition(!recoveryViews.compactMap { $0 as? NSButton }.contains { $0.title == "不再提醒" })
     let recoveryButtons = recoveryViews.compactMap { $0 as? NSButton }.filter {
-        ["保持静音，不再提醒", "恢复到 25%"].contains($0.title)
+        ["本次保持静音", "恢复到 25%", "保持静音且本轮不再提醒"].contains($0.title)
     }
-    precondition(recoveryButtons.count == 2)
+    precondition(recoveryButtons.count == 3)
     let buttonRects = recoveryButtons.map { $0.alignmentRect(forFrame: $0.frame) }
-    precondition(buttonRects.allSatisfy { abs($0.width - 185) < 0.5 && abs($0.height - 34) < 0.5 })
+    precondition(buttonRects.allSatisfy { (abs($0.width - 185) < 0.5 || abs($0.width - 380) < 0.5) && abs($0.height - 34) < 0.5 })
+    let surface = recoveryPanel.contentView!
+    let actionFrames = recoveryButtons.map { surface.convert($0.alignmentRect(forFrame: $0.frame), from: $0.superview) }
+    for (index, rect) in actionFrames.enumerated() {
+        precondition(surface.bounds.contains(rect) && !actionFrames.dropFirst(index + 1).contains { $0.intersects(rect) },
+                     "panel: \(recoveryPanel.frame.size), content: \(surface.bounds), actions: \(actionFrames)")
+    }
     let restoreButton = recoveryButtons.first { $0.title == "恢复到 25%" }!
     precondition(restoreButton.isBordered == false)
     precondition(recoveryButtons.allSatisfy { $0.keyEquivalent.isEmpty })
+    precondition(recoveryPanel.defaultButtonCell == nil && recoveryPanel.initialFirstResponder !== restoreButton)
     precondition(recoveryLabels.contains { $0.contains("还剩 60 秒") })
     try render(recoveryPanel.contentView, name: "recovery-prompt-light")
     recoveryPanel.appearance = NSAppearance(named: .darkAqua); recoveryPanel.contentView?.layoutSubtreeIfNeeded()
@@ -317,7 +327,7 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(slider.integerValue == 25 && !reset.isEnabled && restoreButton.title == "恢复到 25%")
     restoreButton.performClick(nil)
     precondition(selectedTarget == nil)
-    precondition(restored && !keptSilent && delegate.recoveryPresenter.currentPanel == nil)
+    precondition(restored && silenceScope == nil && delegate.recoveryPresenter.currentPanel == nil)
     restored = false; delegate.recoveryPresenter.show(recoveryPrompt)
     let selectedViews = descendants(delegate.recoveryPresenter.currentPanel!.contentView!)
     let selectedSlider = selectedViews.compactMap { $0 as? RecoveryVolumeSlider }.first!
@@ -332,9 +342,13 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(restored && selectedTarget == 12)
     restored = false; delegate.recoveryPresenter.show(recoveryPrompt)
     let keepViews = descendants(delegate.recoveryPresenter.currentPanel!.contentView!)
-    keepViews.compactMap { $0 as? NSButton }.first { $0.title == "保持静音，不再提醒" }!.performClick(nil)
-    precondition(!restored && keptSilent && delegate.recoveryPresenter.currentPanel == nil)
-    keptSilent = false
+    keepViews.compactMap { $0 as? NSButton }.first { $0.title == "本次保持静音" }!.performClick(nil)
+    precondition(!restored && silenceScope == .playback && delegate.recoveryPresenter.currentPanel == nil)
+    delegate.recoveryPresenter.show(recoveryPrompt)
+    descendants(delegate.recoveryPresenter.currentPanel!.contentView!).compactMap { $0 as? NSButton }
+        .first { $0.title == "保持静音且本轮不再提醒" }!.performClick(nil)
+    precondition(!restored && silenceScope == .zeroRound && delegate.recoveryPresenter.currentPanel == nil)
+    silenceScope = nil
     var clock = 100.0
     delegate.recoveryPresenter.now = { clock }
     delegate.recoveryPresenter.show(recoveryPrompt)
@@ -346,7 +360,7 @@ func runUIChecks(outputDirectory: URL?) throws {
     clock = 259; delegate.recoveryPresenter.updateCountdown()
     precondition(delegate.recoveryPresenter.currentPanel != nil)
     clock = 260; delegate.recoveryPresenter.updateCountdown()
-    precondition(delegate.recoveryPresenter.currentPanel == nil && !restored && !keptSilent)
+    precondition(delegate.recoveryPresenter.currentPanel == nil && !restored && silenceScope == nil)
     delegate.recoveryPresenter.show(RecoveryPrompt(id: UUID(), deviceName: "内建扬声器", volume: 0.001,
                                                   processes: [], timeout: 60))
     let quietViews = descendants(delegate.recoveryPresenter.currentPanel!.contentView!)
@@ -357,44 +371,32 @@ func runUIChecks(outputDirectory: URL?) throws {
                                                   originalVolumeKnown: false))
     let unknownViews = descendants(delegate.recoveryPresenter.currentPanel!.contentView!)
     precondition(unknownViews.compactMap { $0 as? NSTextField }.contains {
-        $0.stringValue == "未记录归零前音量，建议 25%"
+        $0.stringValue == "未记录调零前音量，建议 25%"
     })
     precondition(unknownViews.compactMap { $0 as? RecoveryVolumeSlider }.contains { $0.integerValue == 25 })
     precondition(unknownViews.compactMap { $0 as? NSButton }.contains { $0.title == "恢复到 25%" })
     delegate.recoveryPresenter.close()
-    var ignoredDescriptor: IgnoredRecoveryApp?
-    delegate.recoveryPresenter.onIgnoreApp = { _, descriptor in ignoredDescriptor = descriptor }
-    delegate.recoveryPresenter.show(RecoveryPrompt(id: UUID(), deviceName: "内建扬声器", volume: 0.25,
-        processes: [PlaybackProcess(pid: 42, bundleIdentifier: "com.example.Player", name: "Player")], timeout: 60))
-    let ignoreViews = descendants(delegate.recoveryPresenter.currentPanel!.contentView!)
-    precondition(delegate.recoveryPresenter.currentPanel!.frame.size == NSSize(width: 420, height: 350))
-    precondition(ignoreViews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Player 已开始播放" })
-    precondition(ignoreViews.compactMap { $0 as? NSButton }.contains { $0.title == "不再提醒" })
-    try render(delegate.recoveryPresenter.currentPanel?.contentView, name: "recovery-prompt-ignore")
-    ignoreViews.compactMap { $0 as? NSButton }.first { $0.title == "不再提醒" }!.performClick(nil)
-    precondition(ignoredDescriptor?.name == "Player" && ignoredDescriptor?.bundleIdentifier == "com.example.Player")
-    precondition(!restored && !keptSilent && delegate.recoveryPresenter.currentPanel == nil)
-    delegate.ignoreRecoveryApp(IgnoredRecoveryApp(bundleIdentifier: "com.example.Player", name: "Player"))
-    delegate.ignoreRecoveryApp(IgnoredRecoveryApp(bundleIdentifier: "com.example.Player", name: "Player"))
-    precondition(delegate.controller.preferences.ignoredRecoveryApps.filter { $0.name == "Player" }.count == 1)
-    delegate.recoveryPresenter.onIgnoreApp = nil
-    delegate.recoveryPresenter.show(RecoveryPrompt(id: UUID(), deviceName: "内建扬声器", volume: 0.25,
-        processes: [PlaybackProcess(pid: 4242, bundlePath: "/usr/bin/afplay", name: "afplay")], timeout: 60))
+    let sources = [PlaybackProcess(pid: 42, bundleIdentifier: "com.example.Player", name: longName),
+                   PlaybackProcess(pid: 4242, bundlePath: "/usr/bin/afplay", name: "afplay")]
+    delegate.recoveryPresenter.show(RecoveryPrompt(id: UUID(), deviceName: longName, volume: 0.25,
+        processes: sources, timeout: 60))
     let rawPathViews = descendants(delegate.recoveryPresenter.currentPanel!.contentView!)
-    precondition(rawPathViews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "afplay 已开始播放" })
-    precondition(rawPathViews.compactMap { $0 as? NSButton }.contains { $0.title == "不再提醒" })
-    delegate.recoveryPresenter.close()
+    precondition(rawPathViews.compactMap { $0 as? NSTextField }.contains {
+        $0.toolTip == "播放来源：\(longName)、afplay" && $0.accessibilityLabel() == $0.toolTip
+    })
+    precondition(!rawPathViews.compactMap { $0 as? NSButton }.contains { $0.title == "不再提醒" })
+    try render(delegate.recoveryPresenter.currentPanel?.contentView, name: "recovery-prompt-multiple-sources")
     delegate.recoveryPresenter.close()
     delegate.recoveryPresenter.show(recoveryPrompt)
     delegate.recoveryPresenter.setTracking(true); delegate.recoveryPresenter.expireForTesting()
     precondition(delegate.recoveryPresenter.currentPanel != nil)
     delegate.recoveryPresenter.setTracking(false)
-    precondition(delegate.recoveryPresenter.currentPanel == nil && !restored && !keptSilent)
+    precondition(delegate.recoveryPresenter.currentPanel == nil && !restored && silenceScope == nil)
     delegate.recoveryPresenter.show(recoveryPrompt); delegate.recoveryPresenter.expireForTesting()
-    precondition(!restored && !keptSilent && delegate.recoveryPresenter.currentPanel == nil)
+    precondition(!restored && silenceScope == nil && delegate.recoveryPresenter.currentPanel == nil)
     delegate.recoveryPresenter.show(recoveryPrompt)
     delegate.recoveryPresenter.currentPanel!.performClose(nil)
-    precondition(!restored && !keptSilent && delegate.recoveryPresenter.currentPanel == nil)
+    precondition(!restored && silenceScope == nil && delegate.recoveryPresenter.currentPanel == nil)
     delegate.recoveryPresenter.show(recoveryPrompt); delegate.updateStatus()
     precondition(delegate.recoveryPresenter.currentPanel == nil)
     delegate.selectedSettingsPage = 1; delegate.rebuildSettings()

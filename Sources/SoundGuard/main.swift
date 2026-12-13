@@ -69,11 +69,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             do { try self?.controller.restoreVolume(for: prompt.id, targetPercent: targetPercent) }
             catch { self?.showError(error.localizedDescription) }
         }
-        recoveryPresenter.onKeepSilent = { [weak self] prompt in
-            self?.controller.keepSilent(for: prompt.id)
-        }
-        recoveryPresenter.onIgnoreApp = { [weak self] _, descriptor in
-            self?.ignoreRecoveryApp(descriptor)
+        recoveryPresenter.onKeepSilent = { [weak self] prompt, scope in
+            self?.controller.keepSilent(for: prompt.id, scope: scope)
         }
         controller.onRecoveryPrompt = { [weak self] prompt in
             guard let self else { return }
@@ -175,6 +172,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             "recoveryConfirmationActive": controller.recoveryConfirmationActive,
             "recoveryPanelVisible": recoveryPresenter.isPanelVisible,
             "zeroWatchSuppressed": controller.zeroWatchSuppressed,
+            "recoveryRoundSilenced": controller.recoveryRoundSilenced,
+            "pendingRestorePercent": controller.pendingRestorePercent ?? "",
             "upgradeProtocol": 1,
             "upgradeRecoveryID": controller.upgradeRecoveryID?.uuidString ?? "none",
             "upgradeResult": upgradeResult,
@@ -222,6 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         case .excluded: return "当前设备未启用保护"
         case .unsupported: return "当前设备不支持软件音量控制"
         case .zero:
+            if controller.recoveryRoundSilenced { return "音量为 0，本轮不再提醒；可从菜单恢复" }
             if controller.recoveryConfirmationActive { return "音量为 0，正在确认新的播放活动" }
             if controller.recoveryMonitoringActive { return "音量为 0，等待新的播放活动" }
             return controller.zeroWatchSuppressed ? "音量为 0，不再提醒新的播放" : "音量为 0，检测已休眠"
@@ -234,15 +234,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     func save(_ p: Preferences) {
         defaults.set(try? JSONEncoder().encode(p), forKey: "preferences.v1"); controller.configure(p)
-    }
-    /// One-click from the recovery prompt: persist the triggering app to the ignore list.
-    /// Saving reconfigures the controller, which invalidates any visible prompt for that app.
-    func ignoreRecoveryApp(_ descriptor: IgnoredRecoveryApp) {
-        var p = controller.preferences
-        guard let identity = descriptor.identity,
-              !p.ignoredRecoveryApps.contains(where: { $0.identity == identity }) else { return }
-        p.ignoredRecoveryApps.append(descriptor)
-        save(p)
     }
     @objc func toggleEnabled() { var p = controller.preferences; p.enabled.toggle(); save(p) }
     @objc func zeroNow() { controller.zeroNow() }
