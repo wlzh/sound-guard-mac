@@ -1,9 +1,10 @@
 # 文档索引
 
-项目阶段：v0.4.19 / build 35 开发预览。菜单即时显示恢复提醒状态，保留紧凑弹窗。实机验收状态单独记录。
+项目阶段：v0.4.20 / build 36 开发预览。菜单即时显示恢复提醒状态，保留紧凑弹窗。实机验收状态单独记录。
 
 | 文档 | 状态 |
 | --- | --- |
+| [v0.4.20 PRD](prd/v0.4.20/prd.md) | [设计](prd/v0.4.20/design.md)、[技术](prd/v0.4.20/dev.md)、[计划](prd/v0.4.20/plan.md)、[版本说明](releases/v0.4.20.md) |
 | [v0.4.19 PRD](prd/v0.4.19/prd.md) | [设计](prd/v0.4.19/design.md)、[技术](prd/v0.4.19/dev.md)、[计划](prd/v0.4.19/plan.md)、[版本说明](releases/v0.4.19.md) |
 | [v0.4.18 PRD](prd/v0.4.18/prd.md) | [设计](prd/v0.4.18/design.md)、[技术](prd/v0.4.18/dev.md)、[计划](prd/v0.4.18/plan.md)、[版本说明](releases/v0.4.18.md) |
 | [v0.4.17 PRD](prd/v0.4.17/prd.md) | [设计](prd/v0.4.17/design.md)、[技术](prd/v0.4.17/dev.md)、[计划](prd/v0.4.17/plan.md)、[版本说明](releases/v0.4.17.md) |

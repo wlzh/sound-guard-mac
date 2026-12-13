@@ -114,7 +114,7 @@ extension AppDelegate {
         }
         var p = controller.preferences; p.recoveryPromptEnabled = sender.state == .on; save(p)
         if sender.state == .on, !PlaybackScreenLocator.trusted { PlaybackScreenLocator.requestPermission() }
-        recoveryPresenter.close(); rebuildSettings()
+        recoveryPresenter.close(.invalidated); rebuildSettings()
     }
     @objc func applyRecoveryDuration() {
         guard let raw = recoveryDurationField?.stringValue, let amount = Int(raw) else {

@@ -283,6 +283,7 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(NSScreen.screens.contains(PlaybackScreenLocator.screen(for: [PlaybackProcess(pid: 0)], accessibilityTrusted: false)))
     let recoveryPrompt = RecoveryPrompt(id: UUID(), deviceName: "内建扬声器", volume: 0.25,
         processes: [PlaybackProcess(pid: 0)], timeout: 60)
+    delegate.recoveryPresenter.isOnScreen = { _ in true }
     var restored = false; var silenceScope: GuardController.SilenceScope?
     var selectedTarget: Int?
     delegate.recoveryPresenter.onRestore = { _, target in restored = true; selectedTarget = target }
@@ -380,6 +381,37 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(delegate.recoveryPresenter.currentPanel != nil)
     clock = 260; delegate.recoveryPresenter.updateCountdown()
     precondition(delegate.recoveryPresenter.currentPanel == nil && !restored && silenceScope == nil)
+    var closed: [(RecoveryPromptPresenter.CloseReason, TimeInterval?)] = []
+    delegate.recoveryPresenter.onClose = { closed.append(($0, $1)) }
+    let presenter = delegate.recoveryPresenter
+    var visible = false
+    presenter.isOnScreen = { _ in visible }
+    for duration in [5.0, 60.0, 600.0] {
+        clock += 1
+        visible = false
+        let prompt = RecoveryPrompt(id: UUID(), deviceName: "内建扬声器", volume: 0.25, processes: [], timeout: duration)
+        presenter.show(prompt)
+        clock += 2; visible = true; presenter.updateCountdown()
+        let start = clock
+        let shown = presenter.currentPanel
+        clock = start + 0.5; presenter.show(prompt)  // Duplicate events cannot replace or extend a window.
+        precondition(presenter.currentPanel === shown)
+        visible = false  // Losing visibility after start does not restart the deadline.
+        clock = start + duration - 0.01; presenter.updateCountdown()
+        precondition(presenter.currentPanel === shown)
+        clock = start + duration; presenter.updateCountdown()
+        precondition(presenter.currentPanel == nil && closed.last?.0 == .timedOut && closed.last?.1 == duration)
+    }
+    presenter.show(recoveryPrompt)
+    clock += 3; presenter.updateCountdown()
+    precondition(presenter.currentPanel == nil && closed.last?.0 == .notShown && closed.last?.1 == nil)
+    presenter.isOnScreen = { _ in true }
+    presenter.show(recoveryPrompt)
+    let previousPanel = presenter.currentPanel!
+    presenter.show(RecoveryPrompt(id: UUID(), deviceName: "内建扬声器", volume: 0.25, processes: [], timeout: 5))
+    presenter.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: previousPanel))
+    precondition(presenter.currentPanel != nil && presenter.currentPanel !== previousPanel && closed.last?.0 == .replaced)
+    presenter.close()
     delegate.recoveryPresenter.show(RecoveryPrompt(id: UUID(), deviceName: "内建扬声器", volume: 0.001,
                                                   processes: [], timeout: 60))
     let quietViews = descendants(delegate.recoveryPresenter.currentPanel!.contentView!)
@@ -430,9 +462,9 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(!restored && silenceScope == nil && delegate.recoveryPresenter.currentPanel == nil)
     delegate.recoveryPresenter.show(recoveryPrompt)
     delegate.recoveryPresenter.currentPanel!.performClose(nil)
-    precondition(!restored && silenceScope == nil && delegate.recoveryPresenter.currentPanel == nil)
+    precondition(!restored && silenceScope == nil && delegate.recoveryPresenter.currentPanel == nil && closed.last?.0 == .dismissed)
     delegate.recoveryPresenter.show(recoveryPrompt); delegate.updateStatus()
-    precondition(delegate.recoveryPresenter.currentPanel == nil)
+    precondition(delegate.recoveryPresenter.currentPanel == nil && closed.last?.0 == .invalidated)
     delegate.selectedSettingsPage = 1; delegate.rebuildSettings()
     precondition(delegate.minutesField == nil && delegate.deviceButtons.count == 3)
     precondition(delegate.deviceButtons.keys.filter { !$0.isEnabled }.count == 1)

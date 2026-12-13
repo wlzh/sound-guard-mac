@@ -31,6 +31,7 @@ public protocol GuardScheduler: AnyObject {
 public final class GuardController {
     public var onUpdate: (() -> Void)?
     public var onRecoveryPrompt: ((RecoveryPrompt) -> Void)?
+    public var isRecoveryPromptPresented: ((UUID) -> Bool)?
     public var onDiagnostic: ((DiagnosticEvent) -> Void)?
     public private(set) var lastFault: DiagnosticEvent?
     public private(set) var automaticRetryCount = 0
@@ -119,6 +120,7 @@ public final class GuardController {
         var roundSilenced = false
         var stoppedSince: TimeInterval?
         var promptInvalidated = false
+        var promptIssued = false
         var requestID: UUID?
         var candidateSince: TimeInterval?
     }
@@ -394,7 +396,6 @@ public final class GuardController {
                     playing = !processes.isEmpty
                 }
                 var prompt: RecoveryPrompt?
-                let previouslyInvalidated = saved.promptInvalidated
                 let previouslySilenced = saved.playbackSilenced
                 if playing {
                     saved.stoppedSince = nil
@@ -415,9 +416,12 @@ public final class GuardController {
                         let deadline = saved.candidateSince! + preferences.recoveryPlaybackConfirmation
                         if instant >= deadline {
                             saved.candidateSince = nil; saved.playbackWasActive = true
-                            if saved.promptInvalidated { saved.requestID = UUID() }
-                            saved.promptInvalidated = false
-                            prompt = makePrompt(saved, current: current, processes: promptProcesses ?? [])
+                            let request = saved.requestID ?? saved.id
+                            if saved.promptInvalidated || isRecoveryPromptPresented?(request) != true {
+                                if saved.promptIssued || saved.promptInvalidated { saved.requestID = UUID() }
+                                saved.promptIssued = true; saved.promptInvalidated = false
+                                prompt = makePrompt(saved, current: current, processes: promptProcesses ?? [])
+                            }
                         } else {
                             let token = generation
                             scheduler.schedule(at: deadline) { [weak self] in
@@ -433,7 +437,8 @@ public final class GuardController {
                         let deadline = saved.stoppedSince! + Self.recoveryStopConfirmation
                         if now() >= deadline {
                             saved.stoppedSince = nil; saved.playbackWasActive = false
-                            saved.playbackWasIgnoredOnly = false; saved.playbackSilenced = false; saved.promptInvalidated = true
+                            // A playback edge resets deduplication, not a still-valid visible request.
+                            saved.playbackWasIgnoredOnly = false; saved.playbackSilenced = false
                         } else if !signalOnly || recovery?.stoppedSince == nil {
                             let token = generation
                             scheduler.schedule(at: deadline) { [weak self] in
@@ -448,8 +453,7 @@ public final class GuardController {
                     record("recoveryPrompt", "已确认零音量期间出现新的播放")
                     onRecoveryPrompt?(prompt)
                 }
-                if signalOnly && ((!previouslyInvalidated && saved.promptInvalidated) ||
-                    previouslySilenced != saved.playbackSilenced) { onUpdate?() }
+                if signalOnly && previouslySilenced != saved.playbackSilenced { onUpdate?() }
             } else if !signalOnly || previousState != state {
                 if signalOnly { invalidate() }
                 if let deadline = policy.deadline {
@@ -565,7 +569,9 @@ public final class GuardController {
     public func requestManualRecovery() {
         refresh()
         guard pendingRestorePercent != nil, let current = device, var saved = recovery else { return }
+        if !saved.promptInvalidated && isRecoveryPromptPresented?(saved.requestID ?? saved.id) == true { return }
         saved.requestID = UUID()
+        saved.promptIssued = true
         saved.promptInvalidated = false
         recovery = saved
         onRecoveryPrompt?(makePrompt(saved, current: current, processes: [], manual: true))
@@ -622,7 +628,6 @@ public final class GuardController {
         if let previous = signalRunID, let newRun, previous != newRun {
             recovery?.candidateSince = nil
             recovery?.stoppedSince = nil
-            recovery?.promptInvalidated = true
             policy.reset()
         }
         signalRunID = newRun

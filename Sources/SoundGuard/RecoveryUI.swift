@@ -119,10 +119,13 @@ final class RecoveryPanel: NSPanel {
 }
 
 final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
-    var isPanelVisible: Bool { panel?.isVisible == true }
+    enum CloseReason: String { case dismissed, restore, keepPlayback, pauseReminders, timedOut, notShown, invalidated, replaced, terminated }
+    var isPanelVisible: Bool { shownAt != nil && panel?.isVisible == true }
     private var panel: NSPanel?
     private var timer: Timer?
-    private var deadline = 0.0
+    private var deadline: TimeInterval?
+    private var orderedAt: TimeInterval?
+    private var shownAt: TimeInterval?
     private var trackingStarted: TimeInterval?
     private var selectedPercent: Int?
     private var slider: RecoveryVolumeSlider?
@@ -130,17 +133,25 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
     private var restoreButton: NSButton?
     private var resetButton: NSButton?
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    var isOnScreen: (NSPanel) -> Bool = { window in
+        guard window.isVisible, window.windowNumber > 0 else { return false }
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+        return windows?.contains { ($0[kCGWindowNumber as String] as? Int) == window.windowNumber } == true
+    }
     private var originalVolumeText: String { RecoveryPrompt.percentText(prompt?.volume ?? 0) }
     private var prompt: RecoveryPrompt?
     private var countdown: NSTextField?
     var onRestore: ((RecoveryPrompt, Int?) -> Void)?
     var onKeepSilent: ((RecoveryPrompt, GuardController.SilenceScope) -> Void)?
+    var onShown: ((TimeInterval) -> Void)?
+    var onClose: ((CloseReason, TimeInterval?) -> Void)?
     var currentPanel: NSPanel? { panel }
     var currentPromptID: UUID? { prompt?.id }
 
     func show(_ prompt: RecoveryPrompt) {
-        close()
-        self.prompt = prompt; deadline = now() + prompt.timeout
+        guard currentPromptID != prompt.id else { return }
+        close(.replaced)
+        self.prompt = prompt
         let margin: CGFloat = 14, top: CGFloat = 23, bottom: CGFloat = 11
         let actionWidth: CGFloat = 164, actionGap: CGFloat = 8
         let contentWidth = 2 * actionWidth + actionGap
@@ -199,7 +210,7 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
             self.setTracking(tracking)
         }
         self.slider = slider
-        let reset = NSButton(title: "还原", target: self, action: #selector(resetVolume))
+        let reset = NSButton(title: "还原", target: self, action: #selector(resetVolume(_:)))
         reset.bezelStyle = .inline; reset.isEnabled = false
         reset.setAccessibilityLabel("还原为初始恢复目标，不立即出声")
         self.resetButton = reset
@@ -216,12 +227,12 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         let card = UI.group([readings, controls], width: contentWidth, padding: 10, spacing: 6)
         let countdown = UI.label("", size: 12, weight: .medium, color: .secondaryLabelColor)
         self.countdown = countdown
-        let keep = UI.actionButton("仅本次静音", target: self, action: #selector(keepSilent), width: actionWidth)
+        let keep = UI.actionButton("仅本次静音", target: self, action: #selector(keepSilent(_:)), width: actionWidth)
         keep.setAccessibilityHelp("这段连续播放不再弹窗；持续停止后，新播放仍会提醒。")
-        let round = UI.actionButton("保持静音，不再提醒", target: self, action: #selector(silenceRound), width: contentWidth)
+        let round = UI.actionButton("保持静音，不再提醒", target: self, action: #selector(silenceRound(_:)), width: contentWidth)
         round.setAccessibilityHelp("音量保持为零时不再自动提醒。手动恢复音量后，提醒自动恢复。")
         let restore = UI.actionButton("恢复到 \(originalVolumeText)", target: self,
-                                      action: #selector(restore), primary: true, width: actionWidth)
+                                      action: #selector(restore(_:)), primary: true, width: actionWidth)
         restore.setAccessibilityLabel("确认恢复系统音量至 \(originalVolumeText)")
         self.restoreButton = restore
         let actions = UI.stack([keep, restore], vertical: false, spacing: actionGap)
@@ -246,15 +257,14 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         keep.nextKeyView = restore
         restore.nextKeyView = round
         round.nextKeyView = slider
-        self.panel = panel; updateCountdown()
+        self.panel = panel
         let screen = PlaybackScreenLocator.screen(for: prompt.processes)
         let visible = screen.visibleFrame
         panel.setFrameOrigin(NSPoint(x: max(visible.minX, visible.maxX - panel.frame.width - 18),
                                      y: max(visible.minY, visible.maxY - panel.frame.height - 18)))
+        orderedAt = now()
         panel.orderFrontRegardless()
-        timer = Timer.scheduledTimer(timeInterval: 1, target: self, selector: #selector(updateCountdown),
-                                     userInfo: nil, repeats: true)
-        RunLoop.main.add(timer!, forMode: .common)
+        updateCountdown()
     }
 
     private func reading(title: String, control: NSView) -> NSStackView {
@@ -272,15 +282,43 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         return label
     }
 
-    @objc func updateCountdown() {
-        let remaining = max(0, Int(ceil(deadline - (trackingStarted ?? now()))))
+    func updateCountdown() {
+        timer?.invalidate(); timer = nil
+        guard let panel, let prompt, let orderedAt else { return }
+        var instant = now()
+        if shownAt == nil {
+            guard isOnScreen(panel) else {
+                if instant - orderedAt >= 3 { close(.notShown) }
+                else { scheduleNextTick(for: panel, after: 0.1) }
+                return
+            }
+            instant = now()
+            shownAt = instant
+            deadline = instant + prompt.timeout
+            onShown?(prompt.timeout)
+        }
+        guard let deadline else { return }
+        let budget = deadline - (trackingStarted ?? instant)
+        let remaining = max(0, Int(ceil(budget)))
         countdown?.stringValue = "还剩 \(remaining) 秒 · 超时只关闭，不改变提醒设置"
-        if remaining == 0 && trackingStarted == nil { close() }
+        guard trackingStarted == nil else { return }
+        if remaining == 0 { close(.timedOut) }
+        else { scheduleNextTick(for: panel, after: max(0.01, budget - Double(remaining - 1))) }
+    }
+    private func scheduleNextTick(for panel: NSPanel, after delay: TimeInterval) {
+        let tick = Timer(timeInterval: delay, repeats: false) { [weak self, weak panel] fired in
+            guard let self, let panel, self.panel === panel, self.timer === fired else { return }
+            self.updateCountdown()
+        }
+        timer = tick
+        RunLoop.main.add(tick, forMode: .common)
+        RunLoop.main.add(tick, forMode: .eventTracking)
     }
     func setTracking(_ tracking: Bool) {
+        guard let deadline else { return }
         let now = now()
         if tracking { if trackingStarted == nil { trackingStarted = now } }
-        else if let started = trackingStarted { deadline += now - started; trackingStarted = nil }
+        else if let started = trackingStarted { self.deadline = deadline + now - started; trackingStarted = nil }
         updateCountdown()
     }
     @objc private func volumeChanged(_ sender: NSSlider) {
@@ -289,7 +327,8 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         sender.integerValue = selectedPercent!
         updateSelection()
     }
-    @objc private func resetVolume() {
+    @objc private func resetVolume(_ sender: NSButton) {
+        guard sender === resetButton else { return }
         selectedPercent = nil
         slider?.integerValue = max(1, Int(((prompt?.volume ?? 0) * 100).rounded()))
         updateSelection()
@@ -302,26 +341,32 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
         resetButton?.isEnabled = selectedPercent != nil
     }
     func expireForTesting() { deadline = 0; updateCountdown() }
-    @objc private func keepSilent() { chooseSilence(.playback) }
-    @objc private func silenceRound() { chooseSilence(.zeroRound) }
-    private func chooseSilence(_ scope: GuardController.SilenceScope) {
-        guard let prompt else { return }
-        close(); onKeepSilent?(prompt, scope)
+    @objc private func keepSilent(_ sender: NSButton) { chooseSilence(.playback, sender: sender) }
+    @objc private func silenceRound(_ sender: NSButton) { chooseSilence(.zeroRound, sender: sender) }
+    private func chooseSilence(_ scope: GuardController.SilenceScope, sender: NSButton) {
+        guard let panel, sender.window === panel, let prompt else { return }
+        close(scope == .playback ? .keepPlayback : .pauseReminders); onKeepSilent?(prompt, scope)
     }
-    @objc private func restore() {
-        guard let prompt else { close(); return }
+    @objc private func restore(_ sender: NSButton) {
+        guard sender === restoreButton, let prompt else { return }
         let target = selectedPercent
-        close(); onRestore?(prompt, target)
+        close(.restore); onRestore?(prompt, target)
     }
-    func close() {
-        timer?.invalidate(); timer = nil; panel?.orderOut(nil); panel?.close(); panel = nil
-        clearSelection()
+    func close(_ reason: CloseReason = .dismissed) {
+        guard let panel else { return }
+        finish(reason)
+        panel.orderOut(nil); panel.close()
     }
     func windowWillClose(_ notification: Notification) {
-        timer?.invalidate(); timer = nil; panel = nil; clearSelection()
+        guard let panel, notification.object as? NSWindow === panel else { return }
+        finish(.dismissed)
     }
-    private func clearSelection() {
+    private func finish(_ reason: CloseReason) {
+        let elapsed = shownAt.map { now() - $0 }
+        timer?.invalidate(); timer = nil; panel = nil
+        deadline = nil; orderedAt = nil; shownAt = nil
         prompt = nil; countdown = nil; trackingStarted = nil; selectedPercent = nil
         slider = nil; volumeLabel = nil; restoreButton = nil; resetButton = nil
+        onClose?(reason, elapsed)
     }
 }

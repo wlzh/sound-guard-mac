@@ -1285,6 +1285,31 @@ final class ControllerTests: XCTestCase {
         completeRecoveryConfirmation()
         XCTAssertEqual(prompts.count, 2)
     }
+    func testRecoveryPromptRemainsValidWhenPlaybackStops() {
+        armRecovery()
+        var prompts: [RecoveryPrompt] = []; controller.onRecoveryPrompt = { prompts.append($0) }
+        audio.sources = [PlaybackProcess(pid: 1)]; audio.onChange?(); completeRecoveryConfirmation()
+        guard let first = prompts.first else { XCTAssertTrue(false); return }
+        var presented = true
+        controller.isRecoveryPromptPresented = { $0 == first.id && presented }
+        audio.sources = []; audio.onChange?()
+        time += 0.5; audio.sources = [PlaybackProcess(pid: 2)]; audio.onChange?()
+        XCTAssertEqual(controller.recoveryPromptID, first.id)
+        XCTAssertEqual(prompts.count, 1)
+        audio.sources = []; audio.onChange?(); completeRecoveryConfirmation()
+        XCTAssertEqual(controller.recoveryPromptID, first.id)
+        controller.requestManualRecovery()
+        audio.sources = [PlaybackProcess(pid: 3)]; audio.onChange?(); completeRecoveryConfirmation()
+        XCTAssertEqual(controller.recoveryPromptID, first.id); XCTAssertEqual(prompts.count, 1)
+        presented = false
+        audio.onChange?(); XCTAssertEqual(prompts.count, 1)
+        audio.sources = []; audio.onChange?(); completeRecoveryConfirmation()
+        audio.sources = [PlaybackProcess(pid: 4)]; audio.onChange?(); completeRecoveryConfirmation()
+        XCTAssertEqual(prompts.count, 2); XCTAssertNotEqual(controller.recoveryPromptID, first.id)
+        audio.device = speaker(0, id: 2); audio.onChange?()
+        XCTAssertNotEqual(controller.recoveryPromptID, prompts.last?.id)
+        XCTAssertEqual(audio.restoreWrites, 0)
+    }
     func testRecoveryConfirmationResetsWhenPlaybackStops() {
         var p = Preferences(); p.recoveryPromptEnabled = true; controller.configure(p)
         var prompts = 0; controller.onRecoveryPrompt = { _ in prompts += 1 }
@@ -1948,6 +1973,7 @@ let suites: [(XCTestCase, [(String, () throws -> Void)])] = [
         ("recovery callback reentrancy", controllerTests.testSynchronousRecoveryCallbackCannotResurrectContext),
         ("ignored app invalidates prompt", controllerTests.testChangingIgnoredAppsInvalidatesVisiblePrompt),
         ("recovery next playback", controllerTests.testRecoveryCanPromptAgainOnlyAfterPlaybackStops),
+        ("recovery prompt survives confirmed stop", controllerTests.testRecoveryPromptRemainsValidWhenPlaybackStops),
         ("recovery confirmation reset", controllerTests.testRecoveryConfirmationResetsWhenPlaybackStops),
         ("recovery confirmation setting reset", controllerTests.testChangingRecoveryConfirmationRestartsCandidate),
         ("round silence retains target without monitoring", controllerTests.testRoundSilencePreservesRecoveryAndStopsMonitoring),

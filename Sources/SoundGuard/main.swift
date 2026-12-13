@@ -66,6 +66,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         updateStatus()
         let menu = NSMenu(); menu.delegate = self; status.menu = menu
         controller.onUpdate = { [weak self] in self?.updateStatus() }
+        controller.isRecoveryPromptPresented = { [weak self] id in self?.recoveryPresenter.currentPromptID == id }
+        recoveryPresenter.onShown = { [weak self] timeout in
+            self?.diagnosticJournal.append(DiagnosticEvent(kind: "panelShown", phase: "recoveryUI",
+                message: "timeoutSeconds=\(Int(timeout))", attempt: 0))
+        }
+        recoveryPresenter.onClose = { [weak self] reason, elapsed in
+            let visibleMilliseconds = elapsed.map { Int(($0 * 1_000).rounded()) } ?? -1
+            self?.diagnosticJournal.append(DiagnosticEvent(kind: "panelClosed", phase: "recoveryUI",
+                message: "reason=\(reason.rawValue) shownMilliseconds=\(visibleMilliseconds)", attempt: 0))
+        }
         recoveryPresenter.onRestore = { [weak self] prompt, targetPercent in
             do { try self?.controller.restoreVolume(for: prompt.id, targetPercent: targetPercent) }
             catch { self?.showError(error.localizedDescription) }
@@ -108,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         openStatusMenu = nil
         stopMenuCountdown()
         controller.stop()
-        recoveryPresenter.close()
+        recoveryPresenter.close(.terminated)
         observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         if lockFD >= 0 { close(lockFD); lockFD = -1 }
         if let statusObserver { DistributedNotificationCenter.default().removeObserver(statusObserver) }
@@ -172,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             "recoveryMonitoringActive": controller.recoveryMonitoringActive,
             "recoveryConfirmationActive": controller.recoveryConfirmationActive,
             "recoveryPanelVisible": recoveryPresenter.isPanelVisible,
+            "recoveryConfiguredSeconds": controller.preferences.recoveryPromptTimeout,
             "zeroWatchSuppressed": controller.zeroWatchSuppressed,
             "recoveryRoundSilenced": controller.recoveryRoundSilenced,
             "pendingRestorePercent": controller.pendingRestorePercent ?? "",
@@ -212,7 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             button.setAccessibilityHelp("声音守卫：" + stateText)
         }
         if let visible = recoveryPresenter.currentPromptID, controller.recoveryPromptID != visible {
-            recoveryPresenter.close()
+            recoveryPresenter.close(.invalidated)
         }
     }
     var stateText: String {
