@@ -110,12 +110,25 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(volume.slider.doubleValue == 0 && volume.value.stringValue == "0%")
     precondition(volume.detail.stringValue.isEmpty)
     delegate.previewVolumeAction = .zero(previousVolume: 1); delegate.updateStatus()
-    precondition(volume.title.stringValue == "超时自动调零" && volume.detail.stringValue == "调零前 100%")
+    precondition(volume.title.stringValue == "超时自动调零" && volume.detail.stringValue == "调零前 100%，等待恢复")
     precondition(volume.valueQualifier.stringValue == "静音 · 设定音量")
     precondition(volume.slider.accessibilityValueDescription() ==
-        "系统静音 · 设定音量 0%，卫士超时自动调零 · 调零前 100%")
+        "系统静音 · 设定音量 0%，调零前 100%，等待恢复")
     delegate.previewCurrent = builtIn; delegate.previewState = .zero; delegate.updateStatus()
     precondition(volume.value.stringValue == "0%" && volume.valueQualifier.isHidden && !volume.detail.stringValue.isEmpty)
+    delegate.previewRestorePercent = "41%"
+    let manualRestore = menu.items.first { $0.title == "恢复音量…" }!
+    delegate.previewVolumeAction = .playbackSilenced(restoreVolume: 0.41); delegate.updateStatus()
+    precondition(volume.value.stringValue == "0%" && volume.detail.stringValue == "本次保持静音，可恢复至 41%")
+    precondition(manualRestore.title == "恢复音量（41%）…" && manualRestore.isEnabled && !manualRestore.isHidden)
+    delegate.previewVolumeAction = .remindersPaused; delegate.updateStatus()
+    precondition(volume.title.stringValue == "系统音量" && volume.value.stringValue == "0%")
+    precondition(volume.detail.stringValue == "已保持静音，恢复提醒已暂停")
+    precondition(manualRestore.title == "恢复音量（41%）…" && !manualRestore.isHidden)
+    delegate.previewRestorePercent = nil
+    delegate.previewCurrent = nonZero; delegate.previewState = .playing
+    delegate.previewVolumeAction = nil; delegate.updateStatus()
+    precondition(volume.value.stringValue == "29%" && volume.detail.isHidden && manualRestore.isHidden)
     delegate.previewState = .fault("read failed"); delegate.updateStatus()
     precondition(volume.slider.isHidden && volume.value.stringValue.isEmpty && volume.note.stringValue == "read failed")
     delegate.previewVolumeAction = nil
@@ -235,6 +248,8 @@ func runUIChecks(outputDirectory: URL?) throws {
         ("normal", nonZero, .playing, nil), ("zero", builtIn, .zero, nil),
         ("muted", muted, .muted, nil), ("auto-zero", builtIn, .zero, .zero(previousVolume: 0.47)),
         ("overlay", mutedZero, .paused, .zero(previousVolume: 1)),
+        ("only-this-playback", builtIn, .zero, .playbackSilenced(restoreVolume: 0.41)),
+        ("reminders-paused", builtIn, .zero, .remindersPaused),
         ("auto-mute", muted, .muted, .mute(previousVolume: 0.3)),
         ("unreadable", unreadable, .unsupported, nil),
         ("long-device", longDevice, .waiting(50), nil)

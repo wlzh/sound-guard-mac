@@ -546,16 +546,23 @@ final class ControllerTests: XCTestCase {
         XCTAssertEqual(show(speaker(0))?.value, "0%")
         XCTAssertEqual(show(speaker(0))?.detail, "")
         XCTAssertNil(show(speaker(0))?.automaticTitle)
-        XCTAssertNil(show(speaker(0))?.previousValue)
+        XCTAssertNil(show(speaker(0))?.recoveryStatus)
         XCTAssertEqual(show(speaker(0.41, muted: true))?.value, "系统静音 · 设定音量 41%")
         XCTAssertEqual(show(speaker(0, muted: true))?.value, "系统静音 · 设定音量 0%")
         XCTAssertEqual(show(speaker(0, muted: true), .zero(previousVolume: 0.41))?.accessibilityValue,
-                       "系统静音 · 设定音量 0%，卫士超时自动调零 · 调零前 41%")
+                       "系统静音 · 设定音量 0%，调零前 41%，等待恢复")
         let overlay = show(speaker(0, muted: true), .zero(previousVolume: 0.47))
         XCTAssertEqual(overlay?.muted, true)
         XCTAssertEqual(overlay?.number, "0%")
         XCTAssertEqual(overlay?.automaticTitle, "超时自动调零")
-        XCTAssertEqual(overlay?.previousValue, "调零前 47%")
+        XCTAssertEqual(overlay?.recoveryStatus, "调零前 47%，等待恢复")
+        XCTAssertEqual(show(speaker(0), .playbackSilenced(restoreVolume: 0.41))?.accessibilityValue,
+                       "0%，本次保持静音，可恢复至 41%")
+        XCTAssertEqual(show(speaker(0), .remindersPaused)?.accessibilityValue, "0%，已保持静音，恢复提醒已暂停")
+        XCTAssertEqual(show(speaker(0), .zero(previousVolume: 0.001))?.detail, "调零前 <1%，等待恢复")
+        XCTAssertEqual(show(speaker(0), .playbackSilenced(restoreVolume: 0))?.detail, "")
+        XCTAssertEqual(show(speaker(0), .playbackSilenced(restoreVolume: .infinity))?.detail, "")
+        XCTAssertEqual(show(speaker(0.41), .remindersPaused)?.detail, "")
         XCTAssertEqual(show(speaker(0.41, muted: true), .mute(previousVolume: 0.41))?.detail,
                        "卫士超时自动静音 · 静音前 41%")
         XCTAssertEqual(show(speaker(0), .mute(previousVolume: 0))?.detail, "")
@@ -593,9 +600,11 @@ final class ControllerTests: XCTestCase {
         guard let nextPrompt = controller.recoveryPromptID else { throw GuardError("missing next recovery prompt") }
         controller.keepSilent(for: nextPrompt, scope: .zeroRound)
         XCTAssertTrue(controller.recoveryContextRetained)
-        XCTAssertEqual(controller.menuVolumeAction, .zero(previousVolume: 0.37))
+        XCTAssertEqual(controller.menuVolumeAction, .remindersPaused)
+        XCTAssertEqual(controller.pendingRestorePercent, "37%")
         guard let zero = controller.device else { throw GuardError("missing zero device") }
         try controller.adjustOutputVolume(for: zero, percent: 23)
+        XCTAssertNil(controller.menuVolumeAction); XCTAssertFalse(controller.zeroWatchSuppressed)
         guard let raised = controller.device else { throw GuardError("missing raised device") }
         try controller.adjustOutputVolume(for: raised, percent: 0)
         XCTAssertNil(controller.menuVolumeAction)
@@ -1312,13 +1321,20 @@ final class ControllerTests: XCTestCase {
         XCTAssertNil(audio.monitored); XCTAssertEqual(audio.restoreWrites, 0)
         XCTAssertEqual(audio.device?.volume, 0); XCTAssertEqual(controller.lastAction, "保持静音，不再提醒")
         XCTAssertEqual(controller.pendingRestorePercent, "40%")
+        XCTAssertEqual(controller.menuVolumeAction, .remindersPaused)
         audio.sources = []; audio.onChange?(); audio.sources = [PlaybackProcess(pid: 2)]; audio.onChange?()
         XCTAssertEqual(prompts.count, 1)
         audio.device = speaker(0, muted: true); audio.onChange?()
         XCTAssertNil(controller.pendingRestorePercent)
+        XCTAssertEqual(controller.menuVolumeAction, .remindersPaused)
         audio.device = speaker(0); audio.onChange?()
         XCTAssertTrue(controller.zeroWatchSuppressed); XCTAssertNil(audio.monitored)
         XCTAssertEqual(prompts.count, 1)
+        do { _ = try controller.makeUpgradeRecovery(expectedID: nil); XCTAssertTrue(false) }
+        catch { XCTAssertTrue(error.localizedDescription.contains("无法安全交接")) }
+        audio.device = speaker(0, route: "new-output"); audio.onChange?()
+        XCTAssertNil(controller.menuVolumeAction); XCTAssertNil(controller.pendingRestorePercent)
+        XCTAssertFalse(controller.zeroWatchSuppressed)
     }
     func testKeepThisPlaybackSpansShortPauseAndOverlappingSources() {
         armRecovery()
@@ -1329,12 +1345,15 @@ final class ControllerTests: XCTestCase {
         XCTAssertEqual(prompts[0].currentVolume, 0)
         XCTAssertTrue(controller.recoveryMonitoringActive); XCTAssertFalse(controller.zeroWatchSuppressed)
         XCTAssertEqual(controller.pendingRestorePercent, "40%"); XCTAssertEqual(audio.restoreWrites, 0)
+        XCTAssertEqual(controller.menuVolumeAction, .playbackSilenced(restoreVolume: 0.4))
         audio.sources = [first, second]; audio.onChange?()
         audio.sources = [second]; audio.onChange?()
         audio.sources = []; audio.onChange?(); let cancelledStop = scheduler.action
         time += 1; audio.sources = [first]; audio.onChange?()
         time += 1; cancelledStop?(); XCTAssertEqual(prompts.count, 1)
+        XCTAssertEqual(controller.menuVolumeAction, .playbackSilenced(restoreVolume: 0.4))
         audio.sources = []; audio.onChange?(); completeRecoveryConfirmation()
+        XCTAssertEqual(controller.menuVolumeAction, .zero(previousVolume: 0.4))
         audio.sources = [second]; audio.onChange?(); completeRecoveryConfirmation()
         XCTAssertEqual(prompts.count, 2); XCTAssertEqual(prompts.last?.processes, [second])
     }
@@ -1350,6 +1369,8 @@ final class ControllerTests: XCTestCase {
         defer { upgraded.stop() }
         var prompts: [RecoveryPrompt] = []; upgraded.onRecoveryPrompt = { prompts.append($0) }
         XCTAssertTrue(upgraded.start(upgrade: record)); XCTAssertTrue(upgraded.recoveryRoundSilenced)
+        XCTAssertEqual(upgraded.menuVolumeAction, .remindersPaused)
+        XCTAssertEqual(upgraded.pendingRestorePercent, "47%")
         XCTAssertEqual(upgraded.preferences, p); XCTAssertFalse(upgraded.recoveryMonitoringActive)
         XCTAssertEqual(next.restoreWrites, 0); XCTAssertTrue(prompts.isEmpty)
         upgraded.requestManualRecovery()
@@ -1359,6 +1380,7 @@ final class ControllerTests: XCTestCase {
         try upgraded.restoreVolume(for: manual.id)
         XCTAssertEqual(next.restoredSnapshot?.values, original)
         XCTAssertFalse(upgraded.zeroWatchSuppressed); XCTAssertNil(upgraded.pendingRestorePercent)
+        XCTAssertNil(upgraded.menuVolumeAction)
         next.sources = []; next.onChange?()
         if let deadline = nextScheduler.deadline { time = deadline; nextScheduler.action?() }
         XCTAssertEqual(next.device?.volume, 0); XCTAssertTrue(upgraded.recoveryMonitoringActive)
@@ -1366,6 +1388,27 @@ final class ControllerTests: XCTestCase {
         if let deadline = nextScheduler.deadline { time = deadline; nextScheduler.action?() }
         XCTAssertEqual(prompts.count, 2)
         XCTAssertEqual(prompts.last?.manual, false)
+    }
+    func testUpgradeCarriesOnlyExplicitPlaybackSilenceAndAcceptsLegacyReceipt() throws {
+        let (id, p, original) = try explicitUpgradeFixture()
+        audio.sources = [PlaybackProcess(pid: 1)]; audio.onChange?(); completeRecoveryConfirmation()
+        controller.keepSilent(for: id, scope: .playback)
+        guard let exported = try controller.makeUpgradeRecovery(expectedID: id) else { throw GuardError("missing export") }
+        let encoded = try JSONEncoder().encode(exported)
+        var legacy = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
+        legacy.removeValue(forKey: "playbackSilenced"); legacy.removeValue(forKey: "roundSilenced")
+        for (payload, expected) in [(encoded, AutomaticVolumeAction.playbackSilenced(restoreVolume: original[0])),
+                                    (try JSONSerialization.data(withJSONObject: legacy), .zero(previousVolume: original[0]))] {
+            let next = FakeAudio(); next.device = speaker(0); next.upgradeLayout = [1, 2]
+            next.sources = audio.sources
+            let subject = GuardController(audio: next, scheduler: FakeScheduler(), preferences: p)
+            defer { subject.stop() }
+            let decoded = try JSONDecoder().decode(UpgradeRecovery.self, from: payload)
+            XCTAssertTrue(subject.start(upgrade: decoded)); XCTAssertEqual(subject.menuVolumeAction, expected)
+            XCTAssertEqual(subject.pendingRestorePercent, "47%"); XCTAssertEqual(next.restoreWrites, 0)
+            next.outputRouteGeneration += 1; next.onChange?()
+            XCTAssertNil(subject.menuVolumeAction); XCTAssertNil(subject.pendingRestorePercent)
+        }
     }
     private func startStrictZeroWatch(ignored: [IgnoredRecoveryApp] = []) {
         var p = Preferences()
@@ -1910,6 +1953,7 @@ let suites: [(XCTestCase, [(String, () throws -> Void)])] = [
         ("round silence retains target without monitoring", controllerTests.testRoundSilencePreservesRecoveryAndStopsMonitoring),
         ("recovery short pause and multiple sources", controllerTests.testKeepThisPlaybackSpansShortPauseAndOverlappingSources),
         ("round silence upgrade and manual restore", controllerTests.testRoundSilenceUpgradeAndManualRestoreAreExplicit),
+        ("upgrade explicit playback silence and legacy receipt", controllerTests.testUpgradeCarriesOnlyExplicitPlaybackSilenceAndAcceptsLegacyReceipt),
         ("PCM local ticks", controllerTests.testPCMSilenceKeepsTheHotPathLocal),
         ("PCM repeated in-stream changes", controllerTests.testPCMConfirmsRepeatedInStreamTransitions),
         ("PCM missed HAL source event", controllerTests.testPCMSourceChangeFromAllIgnoredToMixedWithoutHalEvent),

@@ -1,6 +1,6 @@
 # 安装与卸载
 
-v0.4.18 / build 34，开发预览；macOS 14.2+，Universal arm64/x86_64。本机验证范围见[测试报告](TESTING.md)。
+v0.4.19 / build 35，开发预览；macOS 14.2+，Universal arm64/x86_64。本机验证范围见[测试报告](TESTING.md)。
 
 ## 保留升级前恢复记录
 
@@ -10,7 +10,9 @@ v0.4.18 / build 34，开发预览；macOS 14.2+，Universal arm64/x86_64。本�
 
 ## 安装
 
-若 [公开 Release](https://github.com/wlzh/sound-guard-mac/releases) 已发布此版本，下载 `SoundGuard-v0.4.18-macos-universal.zip` 和 SHA256.txt，在同一目录执行 `shasum -a 256 -c SHA256.txt`。若尚未发布附件，可运行 `zsh scripts/package-release.sh` 本地构建。脚本同时保留版本专用 `.zip.sha256` 校验文件；同版本归档已存在时在构建前拒绝覆盖，先保管旧归档再决定是否重建。解压后把 Sound Guard.app 放入 `/Applications` 或 `~/Applications` 再打开。
+如果当前静音选择没有可验证的显式恢复记录，安装脚本会保留旧实例并停止，不会通过重启清除静音范围。
+
+若 [公开 Release](https://github.com/wlzh/sound-guard-mac/releases) 已发布此版本，下载 `SoundGuard-v0.4.19-macos-universal.zip` 和 SHA256.txt，在同一目录执行 `shasum -a 256 -c SHA256.txt`。若尚未发布附件，可运行 `zsh scripts/package-release.sh` 本地构建。脚本同时保留版本专用 `.zip.sha256` 校验文件；同版本归档已存在时在构建前拒绝覆盖，先保管旧归档再决定是否重建。解压后把 Sound Guard.app 放入 `/Applications` 或 `~/Applications` 再打开。
 
 当前 ad-hoc 签名，没有 Apple Developer ID 和公证。若 macOS 拦截，在确认来源和校验和后按系统“隐私与安全性”提供的允许打开流程操作；不建议全局关闭 Gatekeeper。有待恢复记录时使用上述交接流程，不手动退出；无记录且不需要交接时，退出旧实例再替换 App，不同时运行两份。
 

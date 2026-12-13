@@ -14,6 +14,7 @@ public struct UpgradeRecovery: Codable {
     let playbackWasIgnoredOnly: Bool
     // Optional so build 32 receipts remain readable.
     var roundSilenced: Bool? = nil
+    var playbackSilenced: Bool? = nil
 
     var snapshot: VolumeSnapshot { VolumeSnapshot(values: originalBits.map(Float.init(bitPattern:)), controlLayout: layout) }
 

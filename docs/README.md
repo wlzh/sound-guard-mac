@@ -1,9 +1,10 @@
 # 文档索引
 
-项目阶段：v0.4.18 / build 34 开发预览。三按钮恢复、紧凑布局及手动恢复后自动重新提醒。实机验收状态单独记录。
+项目阶段：v0.4.19 / build 35 开发预览。菜单即时显示恢复提醒状态，保留紧凑弹窗。实机验收状态单独记录。
 
 | 文档 | 状态 |
 | --- | --- |
+| [v0.4.19 PRD](prd/v0.4.19/prd.md) | [设计](prd/v0.4.19/design.md)、[技术](prd/v0.4.19/dev.md)、[计划](prd/v0.4.19/plan.md)、[版本说明](releases/v0.4.19.md) |
 | [v0.4.18 PRD](prd/v0.4.18/prd.md) | [设计](prd/v0.4.18/design.md)、[技术](prd/v0.4.18/dev.md)、[计划](prd/v0.4.18/plan.md)、[版本说明](releases/v0.4.18.md) |
 | [v0.4.17 PRD](prd/v0.4.17/prd.md) | [设计](prd/v0.4.17/design.md)、[技术](prd/v0.4.17/dev.md)、[计划](prd/v0.4.17/plan.md)、[版本说明](releases/v0.4.17.md) |
 | [v0.4.16 PRD](prd/v0.4.16/prd.md) | 菜单音量区；[设计](prd/v0.4.16/design.md)、[技术](prd/v0.4.16/dev.md)、[计划](prd/v0.4.16/plan.md) |

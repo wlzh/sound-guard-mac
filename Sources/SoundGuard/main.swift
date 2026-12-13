@@ -50,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var previewCurrent: OutputDevice?
     var previewState: GuardState?
     var previewVolumeAction: AutomaticVolumeAction?
+    var previewRestorePercent: String?
     var displayDevice: OutputDevice? { previewCurrent ?? controller.device }
     var displayState: GuardState { previewState ?? controller.state }
 
@@ -174,6 +175,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             "zeroWatchSuppressed": controller.zeroWatchSuppressed,
             "recoveryRoundSilenced": controller.recoveryRoundSilenced,
             "pendingRestorePercent": controller.pendingRestorePercent ?? "",
+            "menuRecoveryStatus": controller.device.flatMap {
+                MenuVolumePresentation(device: $0, action: controller.menuVolumeAction)?.recoveryStatus
+            } ?? "",
             "upgradeProtocol": 1,
             "upgradeRecoveryID": controller.upgradeRecoveryID?.uuidString ?? "none",
             "upgradeResult": upgradeResult,
@@ -221,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         case .excluded: return "当前设备未启用保护"
         case .unsupported: return "当前设备不支持软件音量控制"
         case .zero:
-            if controller.recoveryRoundSilenced { return "音量为 0，恢复音量前不再提醒；可从菜单恢复" }
+            if controller.menuVolumeAction == .remindersPaused { return "已保持静音，恢复提醒已暂停" }
             if controller.recoveryConfirmationActive { return "音量为 0，正在确认新的播放活动" }
             if controller.recoveryMonitoringActive { return "音量为 0，等待新的播放活动" }
             return controller.zeroWatchSuppressed ? "音量为 0，不再提醒新的播放" : "音量为 0，检测已休眠"

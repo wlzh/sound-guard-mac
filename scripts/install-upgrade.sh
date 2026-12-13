@@ -12,6 +12,12 @@ executable=Contents/MacOS/SoundGuard
 info=Contents/Info.plist
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1"; }
 json() { /usr/bin/plutil -extract "$2" raw -o - "$1"; }
+installed_pid() {
+    local command
+    [[ "$1" == <-> ]] || return 1
+    command=$(/bin/ps -ww -p "$1" -o command=) || return 1
+    [[ "$command" == "$installed/$executable" || "$command" == "$installed/$executable "* ]]
+}
 [[ -d "$incoming" && "$incoming" != "$installed" && ! -L "$installed" && -w /Applications ]]
 [[ "$(plist "$incoming/$info" CFBundleIdentifier)" == "$domain" ]]
 [[ "$(plist "$installed/$info" CFBundleIdentifier)" == "$domain" ]]
@@ -46,7 +52,11 @@ print "备份：$backup"
 [[ "$(json "$stage/before.json" build)" == "$source_build" ]]
 pid=$(json "$stage/before.json" pid)
 record=$(json "$stage/before.json" upgradeRecoveryID)
-[[ "$(pgrep -f '^/Applications/Sound Guard.app/Contents/MacOS/SoundGuard( |$)')" == "$pid" ]]
+if [[ "$record" == none && "$(json "$stage/before.json" zeroWatchSuppressed)" == true ]]; then
+    print -u2 '当前静音选择没有可验证的恢复交接记录；旧实例保持运行，未替换应用。'
+    exit 1
+fi
+installed_pid "$pid"
 token=$(/usr/bin/uuidgen)
 coproc "$installed/$executable" --prepare-upgrade "$token" "$pid" "$target_build" "$record"
 helper=$!
@@ -78,7 +88,8 @@ if [[ "$status_ready" != true ]]; then
 fi
 [[ "$(json "$stage/after.json" build)" == "$target_build" ]]
 new_pid=$(json "$stage/after.json" pid)
-[[ "$new_pid" != "$pid" && "$(pgrep -f '^/Applications/Sound Guard.app/Contents/MacOS/SoundGuard( |$)')" == "$new_pid" ]]
+[[ "$new_pid" != "$pid" ]]
+installed_pid "$new_pid"
 [[ "$(json "$stage/after.json" sustainedFault)" == "" ]]
 /usr/bin/cmp "$incoming/$executable" "$installed/$executable"
 /usr/bin/codesign --verify --deep --strict "$installed"

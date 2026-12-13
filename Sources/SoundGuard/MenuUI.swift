@@ -63,7 +63,7 @@ extension AppDelegate {
         guard let menu = openStatusMenu else { return }
         updateMenuHeader(in: menu)
         if let manual = menu.items.first(where: { $0.action == #selector(openManualRecovery) }) {
-            let target = controller.pendingRestorePercent
+            let target = previewState == nil ? controller.pendingRestorePercent : previewRestorePercent
             manual.isHidden = target == nil
             manual.isEnabled = target != nil
             if let target { manual.title = "恢复音量（\(target)）…" }
@@ -249,7 +249,7 @@ final class MenuVolumeView: NSView {
         let zeroAndMute: Bool
         if case .zero? = action { zeroAndMute = presentation.automaticTitle != nil } else { zeroAndMute = false }
         set(valueQualifier, presentation.muted ? (zeroAndMute ? "静音 · 设定音量" : "设定音量") : nil)
-        set(detail, presentation.previousValue)
+        set(detail, presentation.recoveryStatus)
         slider.setAccessibilityValueDescription(presentation.accessibilityValue)
         slider.toolTip = device.muted ? "调节音量不会解除系统静音" : nil
     }

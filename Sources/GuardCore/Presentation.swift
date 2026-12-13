@@ -3,18 +3,19 @@ import Foundation
 public enum AutomaticVolumeAction: Equatable {
     case zero(previousVolume: Float)
     case mute(previousVolume: Float)
+    case playbackSilenced(restoreVolume: Float)
+    case remindersPaused
 }
 
 public struct MenuVolumePresentation {
     public let percent: Int
     public let muted: Bool
     public let automaticTitle: String?
-    public let previousValue: String?
+    public let recoveryStatus: String?
     public var number: String { "\(percent)%" }
     public var value: String { muted ? "系统静音 · 设定音量 \(number)" : number }
     public var detail: String {
-        guard let automaticTitle, let previousValue else { return "" }
-        return "卫士\(automaticTitle) · \(previousValue)"
+        recoveryStatus ?? ""
     }
     public var accessibilityValue: String { detail.isEmpty ? value : "\(value)，\(detail)" }
 
@@ -30,13 +31,19 @@ public struct MenuVolumePresentation {
         switch action {
         case .zero(let previous) where device.volume == 0 && previous.isFinite && previous > 0 && previous <= 1:
             automaticTitle = "超时自动调零"
-            previousValue = "调零前 \(Self.percent(previous))%"
+            recoveryStatus = "调零前 \(RecoveryPrompt.percentText(previous))，等待恢复"
+        case .playbackSilenced(let target) where device.volume == 0 && target.isFinite && target > 0 && target <= 1:
+            automaticTitle = nil
+            recoveryStatus = "本次保持静音，可恢复至 \(RecoveryPrompt.percentText(target))"
+        case .remindersPaused where device.volume == 0:
+            automaticTitle = nil
+            recoveryStatus = "已保持静音，恢复提醒已暂停"
         case .mute(let previous) where device.muted && previous == device.volume:
             automaticTitle = "超时自动静音"
-            previousValue = "静音前 \(Self.percent(previous))%"
+            recoveryStatus = "卫士超时自动静音 · 静音前 \(Self.percent(previous))%"
         default:
             automaticTitle = nil
-            previousValue = nil
+            recoveryStatus = nil
         }
     }
 }
