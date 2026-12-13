@@ -240,8 +240,8 @@ public final class GuardController {
                    zeroDevice.volume == 0, !zeroDevice.muted {
                     recoveryEndReason = nil
                     do {
-                        // Strict mode must keep the existing tap so a persistent silent stream is
-                        // distinguished from new audible samples after automatic zeroing.
+                        // The platform rebinds PCM at the zero boundary. Do not reuse audible
+                        // samples or callbacks from the protection run as recovery evidence.
                         try audio.setMonitoring(device: zeroDevice, signal: preferences.detectSilentStream)
                         recoveryMonitoringActive = true
                         synchronizeSignalRun()
@@ -347,7 +347,10 @@ public final class GuardController {
                     saved.candidateSince = nil; saved.playbackWasActive = false; saved.playbackWasIgnoredOnly = false
                 }
                 recovery = saved
-                if let prompt { onRecoveryPrompt?(prompt) }
+                if let prompt {
+                    record("recoveryPrompt", "已确认零音量期间出现新的播放")
+                    onRecoveryPrompt?(prompt)
+                }
             } else if !signalOnly || previousState != state {
                 if signalOnly { invalidate() }
                 if let deadline = policy.deadline {

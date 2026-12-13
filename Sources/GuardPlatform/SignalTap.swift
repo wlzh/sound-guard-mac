@@ -14,13 +14,18 @@ public enum TapConfiguration {
                                           kAudioSubTapDriftCompensationKey: true]]]
     }
     public static func description(deviceUID: String) -> CATapDescription {
-        // The processes initializer is available in older SDKs; exclusive=true means exclude this (empty) list.
+        // This initializer is available in older SDKs; exclusive=true excludes the empty list.
         let description = CATapDescription(processes: [], deviceUID: deviceUID, stream: 0)
         description.isExclusive = true
         description.name = "Sound Guard signal observer"
         description.isPrivate = true
         description.muteBehavior = .unmuted
         return description
+    }
+    public static func requiresRebuild(from old: OutputDevice?, to new: OutputDevice) -> Bool {
+        guard let old else { return true }
+        return old.id != new.id || old.selectionID != new.selectionID || (old.volume == 0) != (new.volume == 0)
+            || old.muted != new.muted
     }
 }
 
@@ -31,7 +36,14 @@ final class SignalTap {
     private var meter: OpaquePointer?
     private var health = SignalHealth(started: 0)
     private var poll: DispatchSourceTimer?
+    private var onset: DispatchSourceUserDataAdd?
     var aggregateID: AudioObjectID { aggregate }
+    var sampleAges: (buffer: UInt64?, sound: UInt64?) {
+        guard let meter else { return (nil, nil) }
+        let buffer = sg_last_buffer(meter), sound = sg_last_sound(meter), now = sg_now()
+        func age(_ stamp: UInt64) -> UInt64? { stamp > 0 && now >= stamp ? (now - stamp) / 1_000_000 : nil }
+        return (age(buffer), age(sound))
+    }
     var hasFreshSamples: Bool {
         guard let meter else { return false }
         let buffer = sg_last_buffer(meter), now = sg_now()
@@ -52,12 +64,16 @@ final class SignalTap {
                   format.mBitsPerChannel == 32 else { throw GuardError("静音流检测只支持本机 Float32 PCM") }
             let properties = TapConfiguration.aggregateProperties(tapUUID: description.uuid)
             try check(AudioHardwareCreateAggregateDevice(properties as CFDictionary, &aggregate), "建立私有音频观察设备")
+            // Emit only the onset; keep HAL and Swift policy work off the audio callback.
+            let onset = DispatchSource.makeUserDataAddSource(queue: .main)
+            onset.setEventHandler(handler: changed); self.onset = onset; onset.resume()
             try check(AudioDeviceCreateIOProcIDWithBlock(&io, aggregate, nil) { _, input, _, _, _ in
                 let timestamp = sg_now()
                 let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
                 for buffer in buffers {
-                    if let data = buffer.mData {
-                        sg_consume(allocated, data.assumingMemoryBound(to: Float.self), Int(buffer.mDataByteSize) / 4, timestamp)
+                    if let data = buffer.mData,
+                       sg_consume(allocated, data.assumingMemoryBound(to: Float.self), Int(buffer.mDataByteSize) / 4, timestamp) != 0 {
+                        onset.add(data: 1)
                     }
                 }
             }, "建立信号回调")
@@ -77,6 +93,7 @@ final class SignalTap {
     }
     func stop() {
         poll?.setEventHandler {}; poll?.cancel(); poll = nil
+        onset?.setEventHandler {}; onset?.cancel(); onset = nil
         if let io, aggregate != 0 {
             AudioDeviceStop(aggregate, io)
             AudioDeviceDestroyIOProcID(aggregate, io)

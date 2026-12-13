@@ -101,7 +101,7 @@ public final class DeadlineScheduler: GuardScheduler {
     public init() {}
     public func schedule(at deadline: TimeInterval, action: @escaping () -> Void) {
         cancel()
-        let timer = DispatchSource.makeTimerSource(queue: .main)
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
         timer.schedule(deadline: .now() + max(0, deadline - ProcessInfo.processInfo.systemUptime), leeway: .milliseconds(100))
         timer.setEventHandler(handler: action); self.timer = timer; timer.resume()
     }

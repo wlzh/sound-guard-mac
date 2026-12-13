@@ -3,10 +3,12 @@ import ServiceManagement
 import GuardCore
 import GuardPlatform
 import Darwin
+import OSLog
 
 let repository = "https://github.com/wlzh/sound-guard-mac"
 let statusRequest = Notification.Name("uk.869hr.SoundGuard.requestStatus")
 let statusDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("uk.869hr.SoundGuard")
+let recoveryLogger = Logger(subsystem: "uk.869hr.SoundGuard", category: "recovery")
 
 final class SettingsDocument: NSView { override var isFlipped: Bool { true } }
 
@@ -68,7 +70,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         recoveryPresenter.onIgnoreApp = { [weak self] _, descriptor in
             self?.ignoreRecoveryApp(descriptor)
         }
-        controller.onRecoveryPrompt = { [weak self] prompt in self?.recoveryPresenter.show(prompt) }
+        controller.onRecoveryPrompt = { [weak self] prompt in
+            guard let self else { return }
+            self.recoveryPresenter.show(prompt)
+            recoveryLogger.notice("Recovery panel ordered; visible=\(self.recoveryPresenter.isPanelVisible, privacy: .public) appActive=\(NSApp.isActive, privacy: .public) appHidden=\(NSApp.isHidden, privacy: .public)")
+        }
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             self?.controller.setSleeping(true)
@@ -103,11 +109,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             "fullChecks": controller.fullCheckCount, "signalChecks": controller.signalCheckCount,
             "sourceChecks": audio.sourceCheckCount,
             "signalHasFreshSamples": audio.signalHasFreshSamples,
+            "signalRunID": audio.signalRunID,
             "recoveryEndReason": controller.recoveryEndReason ?? "",
             "recoveryContextRetained": controller.recoveryContextRetained,
             "recoveryImplicit": controller.recoveryImplicit,
             "recoveryMonitoringActive": controller.recoveryMonitoringActive,
             "recoveryConfirmationActive": controller.recoveryConfirmationActive,
+            "recoveryPanelVisible": recoveryPresenter.isPanelVisible,
             "zeroWatchSuppressed": controller.zeroWatchSuppressed,
             "lastAction": controller.lastAction,
             "build": AppVersion.build,
@@ -116,6 +124,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             "automaticRecoveryArmed": controller.automaticRecoveryArmed,
             "sustainedFault": controller.sustainedFaultMessage ?? "",
             "retryRemainingSeconds": controller.retryDeadline.map { max(0, $0 - ProcessInfo.processInfo.systemUptime) } ?? 0]
+        let ages = audio.signalSampleAges
+        snapshot["signalBufferAgeMilliseconds"] = ages.buffer
+        snapshot["signalSoundAgeMilliseconds"] = ages.sound
         if let fault = controller.lastFault ?? diagnosticJournal.events.last(where: { $0.kind == "fault" }),
            let data = try? JSONEncoder().encode(fault), let json = try? JSONSerialization.jsonObject(with: data) {
             snapshot["lastFault"] = json

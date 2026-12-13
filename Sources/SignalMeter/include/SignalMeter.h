@@ -5,7 +5,9 @@
 typedef struct SGMeter SGMeter;
 SGMeter *sg_create(void);
 void sg_destroy(SGMeter *meter);
-void sg_consume(SGMeter *meter, const float *samples, size_t count, uint64_t now);
+#define SG_SILENCE_NS 600000000ULL
+/* Returns 1 for a nonzero onset after at least SG_SILENCE_NS of silence. */
+int sg_consume(SGMeter *meter, const float *samples, size_t count, uint64_t now);
 uint64_t sg_last_buffer(SGMeter *meter);
 uint64_t sg_last_sound(SGMeter *meter);
 int sg_invalid(SGMeter *meter);

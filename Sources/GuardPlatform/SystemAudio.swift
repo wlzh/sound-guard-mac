@@ -25,6 +25,7 @@ public final class SystemAudio: AudioService {
     public var playbackListenerCount: Int { processListeners.count }
     public var signalActive: Bool { tap != nil }
     public var signalHasFreshSamples: Bool { tap?.hasFreshSamples ?? false }
+    public var signalSampleAges: (buffer: UInt64?, sound: UInt64?) { tap?.sampleAges ?? (nil, nil) }
     public init() {}
     private func changed() {
         guard active, !pending else { return }
@@ -155,9 +156,10 @@ public final class SystemAudio: AudioService {
     }
     public func setMonitoring(device: OutputDevice?, signal: Bool) throws {
         guard let device else { monitored = nil; dropTap(); processListeners.clear(); return }
-        if monitored?.selectionID != device.selectionID || monitored?.id != device.id {
-            dropTap(); processListeners.clear(); monitored = device
+        if TapConfiguration.requiresRebuild(from: monitored, to: device) {
+            dropTap(); processListeners.clear()
         }
+        monitored = device
         if signal {
             if tap == nil {
                 processListeners.clear()
@@ -175,6 +177,7 @@ public final class SystemAudio: AudioService {
     }
     private func dropTap() {
         if tap != nil { signalRunID &+= 1; tap = nil }
+        if signalSourcesWatched { processListeners.clear() }
         signalSourcesWatched = false
         signalSourcePIDs = nil
     }
@@ -273,6 +276,10 @@ public final class SystemAudio: AudioService {
     public static func playbackProcess(pid: pid_t) -> PlaybackProcess {
         if pid > 0, let direct = NSRunningApplication(processIdentifier: pid) {
             let app = outerApplication(for: direct)
+            if app === direct, direct.activationPolicy != .regular,
+               let path = direct.bundleURL?.path, let owner = enclosingApplicationBundle(forPath: path) {
+                return bundleProcess(pid: pid, owner: owner)
+            }
             if app.bundleIdentifier != nil || app.bundleURL != nil {
                 return PlaybackProcess(pid: pid, bundleIdentifier: app.bundleIdentifier,
                                        bundlePath: app.bundleURL?.standardizedFileURL.path,
@@ -284,17 +291,32 @@ public final class SystemAudio: AudioService {
         guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return PlaybackProcess(pid: pid) }
         let path = URL(fileURLWithPath: String(cString: buffer)).standardizedFileURL.path
         guard !path.isEmpty else { return PlaybackProcess(pid: pid) }
+        if let owner = enclosingApplicationBundle(forPath: path) {
+            return bundleProcess(pid: pid, owner: owner)
+        }
         return PlaybackProcess(pid: pid, bundlePath: path, name: URL(fileURLWithPath: path).lastPathComponent)
     }
     private static func outerApplication(for application: NSRunningApplication) -> NSRunningApplication {
         guard application.activationPolicy != .regular,
-              let path = application.bundleURL?.standardizedFileURL.path else { return application }
-        let parts = URL(fileURLWithPath: path).pathComponents
-        guard let appIndex = parts.firstIndex(where: { $0.hasSuffix(".app") }) else { return application }
-        let outerPath = NSString.path(withComponents: Array(parts.prefix(through: appIndex)))
+              let path = application.bundleURL?.standardizedFileURL.path,
+              let outerPath = enclosingApplicationBundle(forPath: path)?.bundleURL.standardizedFileURL.path else { return application }
         return NSWorkspace.shared.runningApplications.first {
             $0.activationPolicy == .regular && $0.bundleURL?.standardizedFileURL.path == outerPath
         } ?? application
+    }
+    public static func enclosingApplicationBundle(forPath path: String) -> Bundle? {
+        let parts = URL(fileURLWithPath: path).standardizedFileURL.pathComponents
+        guard let index = parts.indices.dropLast().first(where: { parts[$0].hasSuffix(".app") && parts[$0 + 1] == "Contents" }),
+              let bundle = Bundle(path: NSString.path(withComponents: Array(parts.prefix(through: index)))),
+              bundle.bundleIdentifier != nil else { return nil }
+        return bundle
+    }
+    private static func bundleProcess(pid: pid_t, owner: Bundle) -> PlaybackProcess {
+        let name = (owner.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (owner.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? owner.bundleURL.deletingPathExtension().lastPathComponent
+        return PlaybackProcess(pid: pid, bundleIdentifier: owner.bundleIdentifier,
+                               bundlePath: owner.bundleURL.standardizedFileURL.path, name: name)
     }
     public func volumeSnapshot(for device: OutputDevice) throws -> VolumeSnapshot {
         let controls = try controls(device.id)

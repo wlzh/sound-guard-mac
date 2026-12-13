@@ -115,6 +115,7 @@ final class RecoveryVolumeSlider: NSSlider {
 }
 
 final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
+    var isPanelVisible: Bool { panel?.isVisible == true }
     private var panel: NSPanel?
     private var timer: Timer?
     private var deadline = 0.0
@@ -147,6 +148,9 @@ final class RecoveryPromptPresenter: NSObject, NSWindowDelegate {
             backing: .buffered, defer: false)
         panel.title = "声音守卫"; panel.titleVisibility = .hidden; panel.titlebarAppearsTransparent = true
         panel.isFloatingPanel = true; panel.becomesKeyOnlyIfNeeded = true; panel.level = .floating
+        // Background reminders must survive NSPanel's default deactivation hiding and hidden login launch.
+        panel.hidesOnDeactivate = false
+        panel.canHide = false
         // 标题栏不可见，允许按住任意空白背景拖动弹窗（滑块、按钮等控件仍正常接收事件）。
         panel.isMovableByWindowBackground = true
         // accessory 应用未激活时，moveToActiveSpace 只会把面板留在 App 自己的不可见 Space 上下文（建窗在窗口服务器、但不上屏）；

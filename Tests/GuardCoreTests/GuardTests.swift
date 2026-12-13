@@ -293,6 +293,7 @@ private final class FakeAudio: AudioService {
     var nextActivity: Playback?
     var monitored: OutputDevice?
     var signal = false
+    var modelTapRebind = false
     var sources: [PlaybackProcess] = []
     var writes = 0
     var restoreWrites = 0
@@ -313,6 +314,11 @@ private final class FakeAudio: AudioService {
     func devices() throws -> [OutputDevice] { device.map { [$0] } ?? [] }
     func setMonitoring(device: OutputDevice?, signal: Bool) throws {
         if (failMonitor && device != nil) || (failZeroMonitor && device?.volume == 0) { throw GuardError("monitor", retryable: transient) }
+        if modelTapRebind {
+            if let device, signal {
+                if !self.signal || TapConfiguration.requiresRebuild(from: monitored, to: device) { signalRunID += 1 }
+            } else if self.signal { signalRunID += 1 }
+        }
         monitored = device; self.signal = signal
     }
     func playback(for device: OutputDevice, signal: Bool) throws -> Playback {
@@ -1320,6 +1326,33 @@ final class ControllerTests: XCTestCase {
         XCTAssertNil(audio.monitored)
         XCTAssertEqual(controller.recoveryEndReason, "恢复信号检测失败：playback")
     }
+    func testStrictZeroRebindsAndMuteEndsConfirmation() {
+        var p = Preferences(); p.recoveryPromptEnabled = true; p.detectSilentStream = true
+        controller.configure(p)
+        audio.modelTapRebind = true
+        var prompts = 0
+        controller.onRecoveryPrompt = { _ in prompts += 1 }
+        controller.start()
+        let protectionRun = audio.signalRunID
+        time = 300; scheduler.action?()
+        XCTAssertEqual(audio.signalRunID, protectionRun + 1)
+        XCTAssertTrue(controller.recoveryMonitoringActive)
+        audio.activity = .playing; audio.onSignalCheck?()
+        XCTAssertTrue(controller.recoveryConfirmationActive)
+        let oldDeadline = scheduler.action
+        time = 301; audio.device = speaker(0, muted: true); audio.onChange?()
+        XCTAssertFalse(controller.recoveryMonitoringActive)
+        XCTAssertFalse(audio.signal)
+        time = 302; oldDeadline?()
+        XCTAssertEqual(prompts, 0)
+        audio.activity = .idle; audio.device = speaker(0); audio.onChange?()
+        XCTAssertEqual(audio.signalRunID, protectionRun + 3)
+        XCTAssertFalse(controller.recoveryConfirmationActive)
+        audio.activity = .playing; audio.onSignalCheck?()
+        time = 304; scheduler.action?()
+        XCTAssertEqual(prompts, 1)
+        XCTAssertEqual(audio.restoreWrites, 0)
+    }
     func testChangingRecoveryDetectionModeInvalidatesContext() {
         var p = Preferences(); p.recoveryPromptEnabled = true; p.detectSilentStream = true; controller.configure(p)
         var prompts = 0; controller.onRecoveryPrompt = { _ in prompts += 1 }
@@ -1485,6 +1518,45 @@ final class MeterTests: XCTestCase {
             XCTAssertTrue(entry.matches(process))
         }
     }
+    func testEnclosingApplicationResolvesUnregisteredChildByBundleMetadata() throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let app = parent.appendingPathComponent("Chat.app")
+        let contents = app.appendingPathComponent("Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let info = ["CFBundleIdentifier": "example.chat", "CFBundlePackageType": "APPL"]
+        let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try plist.write(to: contents.appendingPathComponent("Info.plist"))
+        let helper = contents.appendingPathComponent("Frameworks/Chat Helper.app/Contents/MacOS/Chat Helper")
+        let owner = SystemAudio.enclosingApplicationBundle(forPath: helper.path)
+        XCTAssertEqual(owner?.bundleIdentifier, "example.chat")
+        let entry = IgnoredRecoveryApp(bundleIdentifier: "example.chat", name: "Chat")
+        XCTAssertTrue(entry.matches(PlaybackProcess(pid: 42, bundleIdentifier: owner?.bundleIdentifier)))
+        XCTAssertNil(SystemAudio.enclosingApplicationBundle(forPath: app.path + ".backup/Contents/MacOS/helper"))
+        XCTAssertNil(SystemAudio.enclosingApplicationBundle(forPath: app.path + "/tmp/helper"))
+    }
+    func testTapBindingOnlyChangesAtObservationBoundaries() {
+        XCTAssertTrue(TapConfiguration.requiresRebuild(from: nil, to: speaker()))
+        XCTAssertTrue(TapConfiguration.requiresRebuild(from: speaker(), to: speaker(0)))
+        XCTAssertTrue(TapConfiguration.requiresRebuild(from: speaker(0), to: speaker()))
+        XCTAssertTrue(TapConfiguration.requiresRebuild(from: speaker(0), to: speaker(0, muted: true)))
+        XCTAssertTrue(TapConfiguration.requiresRebuild(from: speaker(0), to: speaker(0, route: "headphones")))
+        XCTAssertTrue(TapConfiguration.requiresRebuild(from: speaker(0), to: speaker(0, id: 2)))
+        XCTAssertFalse(TapConfiguration.requiresRebuild(from: speaker(), to: speaker(0.42)))
+        XCTAssertFalse(TapConfiguration.requiresRebuild(from: speaker(0), to: speaker(0)))
+    }
+    func testMeterEmitsOnlyFirstNonzeroAfterDebouncedSilence() {
+        let meter = sg_create()!
+        defer { sg_destroy(meter) }
+        let silence: [Float] = [0, -0.0]
+        let tone: [Float] = [0.000001, 0]
+        XCTAssertEqual(sg_consume(meter, silence, silence.count, 1), 0)
+        XCTAssertEqual(sg_consume(meter, tone, tone.count, 100), 1)
+        XCTAssertEqual(sg_consume(meter, tone, tone.count, 200), 0)
+        XCTAssertEqual(sg_consume(meter, silence, silence.count, 600_000_199), 0)
+        XCTAssertEqual(sg_consume(meter, tone, tone.count, 600_000_199), 0)
+        XCTAssertEqual(sg_consume(meter, tone, tone.count, 1_200_000_199), 1)
+    }
     func testSignalStartupGrace() throws {
         var health = SignalHealth(started: 1)
         XCTAssertEqual(try health.evaluate(now: 100, buffer: 0, sound: 0, invalid: false), .starting)
@@ -1525,25 +1597,25 @@ final class MeterTests: XCTestCase {
     }
     func testDigitalSilence() {
         let meter = sg_create()!; defer { sg_destroy(meter) }
-        let samples: [Float] = [0, -0, 0]; samples.withUnsafeBufferPointer { sg_consume(meter, $0.baseAddress, $0.count, 100) }
+        let samples: [Float] = [0, -0, 0]; _ = samples.withUnsafeBufferPointer { sg_consume(meter, $0.baseAddress, $0.count, 100) }
         XCTAssertEqual(sg_last_buffer(meter), 100); XCTAssertEqual(sg_last_sound(meter), 0)
     }
     func testQuietSoundIsNotSilence() {
         let meter = sg_create()!; defer { sg_destroy(meter) }
         let samples: [Float] = [0, Float.leastNonzeroMagnitude]
-        samples.withUnsafeBufferPointer { sg_consume(meter, $0.baseAddress, $0.count, 200) }
+        _ = samples.withUnsafeBufferPointer { sg_consume(meter, $0.baseAddress, $0.count, 200) }
         XCTAssertEqual(sg_last_sound(meter), 200)
     }
     func testInvalidSamples() {
         let meter = sg_create()!; defer { sg_destroy(meter) }
-        let samples: [Float] = [.nan]; samples.withUnsafeBufferPointer { sg_consume(meter, $0.baseAddress, $0.count, 300) }
+        let samples: [Float] = [.nan]; _ = samples.withUnsafeBufferPointer { sg_consume(meter, $0.baseAddress, $0.count, 300) }
         XCTAssertEqual(sg_invalid(meter), 1)
     }
     func testInvalidSampleAfterSoundIsNotSkipped() {
         for invalid: Float in [.nan, .infinity, -.infinity] {
             let meter = sg_create()!
             let samples: [Float] = [0.1, 0, invalid]
-            samples.withUnsafeBufferPointer { sg_consume(meter, $0.baseAddress, $0.count, 300) }
+            _ = samples.withUnsafeBufferPointer { sg_consume(meter, $0.baseAddress, $0.count, 300) }
             XCTAssertEqual(sg_invalid(meter), 1); XCTAssertEqual(sg_last_buffer(meter), 300)
             sg_destroy(meter)
         }
@@ -1660,6 +1732,7 @@ let suites: [(XCTestCase, [(String, () throws -> Void)])] = [
         ("PCM stale generation", controllerTests.testPCMOldDeadlineAndTickCannotReuseRebuiltTap),
         ("silent stream recovery signal edge", controllerTests.testSilentStreamRecoveryWaitsForAudibleSignal),
         ("silent stream recovery failure isolation", controllerTests.testSilentStreamRecoveryFailureKeepsSuccessfulZero),
+        ("strict zero rebind and mute", controllerTests.testStrictZeroRebindsAndMuteEndsConfirmation),
         ("recovery detection mode invalidation", controllerTests.testChangingRecoveryDetectionModeInvalidatesContext),
         ("recovery device exclusion invalidation", controllerTests.testExcludingRecoveryDeviceInvalidatesContext),
         ("manual zero no recovery", controllerTests.testManualZeroNeverArmsRecovery),
@@ -1676,6 +1749,9 @@ let suites: [(XCTestCase, [(String, () throws -> Void)])] = [
     ]),
     (meterTests, [("aggregate immediate start", meterTests.testAggregateStartsWithoutWaitingForPlayback),
                   ("tap configuration", meterTests.testTapConfigurationDoesNotMuteOrCaptureMicrophone),
+                  ("tap binding boundaries", meterTests.testTapBindingOnlyChangesAtObservationBoundaries),
+                  ("meter onset notification", meterTests.testMeterEmitsOnlyFirstNonzeroAfterDebouncedSilence),
+                  ("bundle owner for unregistered helper", meterTests.testEnclosingApplicationResolvesUnregisteredChildByBundleMetadata),
                   ("bare executable identity", meterTests.testPlaybackProcessResolvesBareExecutableByPath),
                   ("signal startup", meterTests.testSignalStartupGrace), ("signal absent", meterTests.testSignalMissingCallbacksFail),
                   ("signal stale", meterTests.testSignalStaleCallbacksFail), ("signal silence", meterTests.testSignalDigitalSilenceTransitions),
