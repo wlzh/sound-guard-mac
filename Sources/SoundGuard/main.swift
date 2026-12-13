@@ -15,8 +15,10 @@ final class SettingsDocument: NSView { override var isFlipped: Bool { true } }
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     let audio = SystemAudio()
     let defaults: UserDefaults
-    init(defaults: UserDefaults = .standard) {
+    let upgradeToken: UUID?
+    init(defaults: UserDefaults = .standard, upgradeToken: UUID? = nil) {
         self.defaults = defaults
+        self.upgradeToken = upgradeToken
         super.init()
     }
     lazy var controller = GuardController(audio: audio, scheduler: DeadlineScheduler(),
@@ -33,6 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     var observers: [NSObjectProtocol] = []
     var lockFD: Int32 = -1
     var statusObserver: NSObjectProtocol?
+    var upgradeObserver: NSObjectProtocol?
+    var upgradeResult = "notRequested"
+    private var upgradeCommitted = false
     var selectedSettingsPage = 0
     var settingsFeedback: NSTextField?
     var recoveryDurationField: NSTextField?
@@ -85,9 +90,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         controller.onDiagnostic = { [weak self] event in self?.diagnosticJournal.append(event) }
         diagnosticJournal.append(DiagnosticEvent(kind: "launch", phase: "start",
             message: "声音守卫 \(AppVersion.current) build \(AppVersion.build)", attempt: 0))
-        controller.start()
+        let receipt = readUpgradeReceipt()
+        let accepted = controller.start(upgrade: receipt?.recovery)
+        if let receipt {
+            upgradeResult = receipt.recovery == nil ? "noExplicitRecord" : accepted ? "accepted" : "rejected"
+        }
+        if upgradeToken != nil {
+            diagnosticJournal.append(DiagnosticEvent(kind: "upgrade", phase: "launch", message: upgradeResult, attempt: 0))
+        }
         statusObserver = DistributedNotificationCenter.default().addObserver(forName: statusRequest, object: nil, queue: .main) { [weak self] _ in
             self?.exportStatus()
+        }
+        upgradeObserver = DistributedNotificationCenter.default().addObserver(forName: upgradeRequest, object: nil, queue: .main) { [weak self] note in
+            guard let text = note.object as? String, let token = UUID(uuidString: text) else { return }
+            self?.commitUpgrade(token)
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
@@ -98,6 +114,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         if lockFD >= 0 { close(lockFD); lockFD = -1 }
         if let statusObserver { DistributedNotificationCenter.default().removeObserver(statusObserver) }
+        if let upgradeObserver { DistributedNotificationCenter.default().removeObserver(upgradeObserver) }
+    }
+    private func readUpgradeReceipt() -> UpgradeReceipt? {
+        guard let upgradeToken else {
+            if FileManager.default.fileExists(atPath: statusDirectory.appendingPathComponent("upgrade-v1").path) {
+                (try? UpgradeFiles())?.removeExpired()
+            }
+            return nil
+        }
+        upgradeResult = "rejected"
+        guard let files = try? UpgradeFiles() else { return nil }
+        files.removeExpired()
+        guard let receipt = try? files.receipt(upgradeToken, remove: true),
+              (try? UpgradeFiles.validate(receipt.ticket, token: upgradeToken)) != nil,
+              receipt.error == nil, receipt.ticket.targetBuild == Int(AppVersion.build),
+              (32..<receipt.ticket.targetBuild).contains(receipt.sourceBuild),
+              (receipt.recovery != nil) == (receipt.ticket.expectedRecoveryID != nil),
+              receipt.ticket.sourcePID > 0,
+              kill(receipt.ticket.sourcePID, 0) != 0, errno == ESRCH else { return nil }
+        if receipt.recovery != nil,
+           (try? witnessUpgrade(receipt.ticket, files: files)) == nil { return nil }
+        return receipt
+    }
+    private func commitUpgrade(_ token: UUID) {
+        guard !upgradeCommitted, let build = Int(AppVersion.build), let files = try? UpgradeFiles(),
+              let ticket = try? files.takeRequest(token),
+              (try? UpgradeFiles.validate(ticket, token: token)) != nil,
+              ticket.sourcePID == ProcessInfo.processInfo.processIdentifier,
+              ticket.targetBuild > build else { return }
+        do {
+            let record = try controller.makeUpgradeRecovery(expectedID: ticket.expectedRecoveryID)
+            try UpgradeFiles.validate(ticket, token: token)
+            guard UpgradeFiles.now - ticket.requestedAt <= UpgradeFiles.ticketLifetime - 4 else {
+                throw GuardError("升级交接剩余时间不足，旧实例继续运行")
+            }
+            try files.publish(UpgradeReceipt(ticket: ticket, sourceBuild: build, recovery: record, error: nil))
+        } catch {
+            try? files.publish(UpgradeReceipt(ticket: ticket, sourceBuild: build, recovery: nil, error: error.localizedDescription))
+            return
+        }
+        upgradeCommitted = true
+        NSApp.terminate(nil)
     }
     func exportStatus() {
         var snapshot: [String: Any] = ["pid": ProcessInfo.processInfo.processIdentifier,
@@ -117,6 +175,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             "recoveryConfirmationActive": controller.recoveryConfirmationActive,
             "recoveryPanelVisible": recoveryPresenter.isPanelVisible,
             "zeroWatchSuppressed": controller.zeroWatchSuppressed,
+            "upgradeProtocol": 1,
+            "upgradeRecoveryID": controller.upgradeRecoveryID?.uuidString ?? "none",
+            "upgradeResult": upgradeResult,
             "lastAction": controller.lastAction,
             "build": AppVersion.build,
             "automaticRetryCount": controller.automaticRetryCount,
@@ -248,7 +309,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc func openRepository() { NSWorkspace.shared.open(URL(string: repository)!) }
 }
 
-if CommandLine.arguments.contains("--diagnostics") {
+if CommandLine.arguments.dropFirst().first == "--prepare-upgrade" {
+    do { try prepareUpgrade(arguments: CommandLine.arguments) }
+    catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
+} else if CommandLine.arguments.contains("--diagnostics") {
     let journal = DiagnosticJournal(file: statusDirectory.appendingPathComponent("diagnostics.json"))
     let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     print(String(data: try encoder.encode(journal.events), encoding: .utf8)!)
@@ -346,7 +410,15 @@ if CommandLine.arguments.contains("--diagnostics") {
     let output = index.flatMap { CommandLine.arguments.count > $0 + 1 ? URL(fileURLWithPath: CommandLine.arguments[$0 + 1]) : nil }
     try runUIChecks(outputDirectory: output)
 } else {
+    var token: UUID?
+    if let index = CommandLine.arguments.firstIndex(of: "--accept-upgrade") {
+        guard CommandLine.arguments.indices.contains(index + 1),
+              let parsed = UUID(uuidString: CommandLine.arguments[index + 1]) else {
+            fputs("Invalid upgrade token\n", stderr); exit(1)
+        }
+        token = parsed
+    }
     let app = NSApplication.shared
-    let delegate = AppDelegate(); app.delegate = delegate
+    let delegate = AppDelegate(upgradeToken: token); app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }
 }

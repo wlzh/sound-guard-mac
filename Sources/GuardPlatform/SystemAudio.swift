@@ -18,6 +18,8 @@ public final class SystemAudio: AudioService {
     private var monitored: OutputDevice?
     private var pending = false
     private var active = false
+    public private(set) var upgradeOutputChanged = false
+    private var upgradeWatch = false
     private var lifecycle: UInt64 = 0
     private var signalSourcesWatched = false
     private var signalSourcePIDs: [AudioObjectID: pid_t]?
@@ -27,6 +29,20 @@ public final class SystemAudio: AudioService {
     public var signalHasFreshSamples: Bool { tap?.hasFreshSamples ?? false }
     public var signalSampleAges: (buffer: UInt64?, sound: UInt64?) { tap?.sampleAges ?? (nil, nil) }
     public init() {}
+    /// A short-lived, read-only witness. An unrelated aggregate-device removal is not a route change.
+    public func startUpgradeWatch() throws -> OutputDevice {
+        active = true
+        upgradeWatch = true
+        upgradeOutputChanged = false
+        try baseline.replace([
+            Property(system, kAudioHardwarePropertyDefaultOutputDevice),
+            Property(system, kAudioHardwarePropertyServiceRestarted)
+        ], changed: { [weak self] _ in self?.upgradeOutputChanged = true })
+        guard let output = try currentDevice(), output.controllable, !output.muted, output.volume == 0 else {
+            throw GuardError("升级观测需要同一可控的未静音零音量输出")
+        }
+        return output
+    }
     private func changed() {
         guard active, !pending else { return }
         pending = true
@@ -57,6 +73,7 @@ public final class SystemAudio: AudioService {
     }
     public func stop() {
         active = false; lifecycle &+= 1; pending = false; monitored = nil
+        upgradeWatch = false
         dropTap()
         processListeners.clear(); outputListeners.clear(); baseline.clear()
     }
@@ -141,6 +158,7 @@ public final class SystemAudio: AudioService {
         if active {
             try outputListeners.replace(watch, changed: { [weak self] property in
                 guard let self else { return }
+                if self.upgradeWatch { self.upgradeOutputChanged = true; return }
                 switch property.selector {
                 case kAudioDevicePropertyDataSource, kAudioDevicePropertyJackIsConnected,
                      kAudioDevicePropertyStreams, kAudioDevicePropertyDeviceIsAlive,
@@ -326,6 +344,12 @@ public final class SystemAudio: AudioService {
         }
         return VolumeSnapshot(values: values)
     }
+    public func upgradeOutput(for device: OutputDevice) throws -> UpgradeOutput {
+        let controls = try controls(device.id)
+        let values = try controls.map { try $0.scalar(Float32(0)) }
+        guard try self.controls(device.id) == controls else { throw GuardError("设备音量通道已变化") }
+        return UpgradeOutput(layout: controls.map(\.element), snapshot: VolumeSnapshot(values: values))
+    }
     public func zero(_ expected: OutputDevice) throws -> VolumeSnapshot {
         let (current, controls, snapshot) = try preflight { () -> (OutputDevice, [Property], VolumeSnapshot) in
             guard let current = try currentDevice(), current.id == expected.id,
@@ -339,7 +363,8 @@ public final class SystemAudio: AudioService {
                 }
             }
             let controls = try self.controls(current.id)
-            let snapshot = VolumeSnapshot(values: try controls.map { try $0.scalar(Float32(0)) })
+            let snapshot = VolumeSnapshot(values: try controls.map { try $0.scalar(Float32(0)) },
+                                          controlLayout: controls.map(\.element))
             guard !snapshot.values.isEmpty,
                   snapshot.values.allSatisfy({ $0.isFinite && (0...1).contains($0) }),
                   snapshot.displayVolume == current.volume else {
@@ -395,7 +420,8 @@ public final class SystemAudio: AudioService {
                 throw AudioOperationFailure.cancelled("设备或音量已变化，未恢复音量")
             }
             let controls = try self.controls(current.id)
-            guard controls.count == snapshot.values.count else {
+            guard controls.count == snapshot.values.count,
+                  snapshot.controlLayout.map({ $0 == controls.map(\.element) }) ?? true else {
                 throw AudioOperationFailure.cancelled("设备音量通道已变化，未恢复音量")
             }
             return (current, controls)

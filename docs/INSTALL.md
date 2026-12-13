@@ -2,6 +2,12 @@
 
 v0.4.16 / build 32，开发预览；macOS 14.2+，Universal arm64/x86_64。本机验证范围见[测试报告](TESTING.md)。
 
+## 保留升级前恢复记录
+
+先用 `"/Applications/Sound Guard.app/Contents/MacOS/SoundGuard" --status` 只读检查。如果 `recoveryContextRetained=true` 且 `recoveryImplicit=false`，有一份显式原音量记录。build 31 及更早版本不导出精确的各声道原值；此时不可退出、覆盖或重启等待中的实例，先按原流程消费记录，复查没有新的显式记录后再升级。菜单百分比不能代替声道原值。
+
+从 build 32 向更高且带升级协议 v1 的 build 更新时，可用仓库的 `zsh scripts/install-upgrade.sh "/本地构建路径/Sound Guard.app"`。脚本核对 Bundle ID、签名和 build，预先暂存经验证的 App 并备份偏好和旧包，使用只针对源 PID、记录 ID 与目标 build 的一次性令牌请求优雅退出。源端和目标端通过重叠的只读 Core Audio 监听及两端读数确认输出，目标启动前销毁令牌，不自动恢复声音。不要在升级时改变输出、静音、音量或偏好；若检测到变化、校验失败、超时或接口不兼容，不接续原音量。勿强制退出或手动复用旧令牌；失败时检查终端输出、备份和 `upgradeResult`。正常退出、重启、崩溃和直接拖拽替换均不启用交接。
+
 ## 安装
 
 若 [公开 Release](https://github.com/wlzh/sound-guard-mac/releases) 已发布此版本，下载 `SoundGuard-v0.4.16-macos-universal.zip` 和 SHA256.txt，在同一目录执行 `shasum -a 256 -c SHA256.txt`。若尚未发布附件，可运行 `zsh scripts/package-release.sh` 本地构建。脚本同时保留版本专用 `.zip.sha256` 校验文件；同版本归档已存在时在构建前拒绝覆盖，先保管旧归档再决定是否重建。解压后把 Sound Guard.app 放入 `/Applications` 或 `~/Applications` 再打开。

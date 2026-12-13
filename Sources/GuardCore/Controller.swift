@@ -16,6 +16,7 @@ public protocol AudioService: AnyObject {
     func watchSignalSources(_ enabled: Bool) -> Bool
     func signalSourcesMayHaveChanged(for device: OutputDevice) -> Bool
     func volumeSnapshot(for device: OutputDevice) throws -> VolumeSnapshot
+    func upgradeOutput(for device: OutputDevice) throws -> UpgradeOutput
     func zero(_ expected: OutputDevice) throws -> VolumeSnapshot
     func setOutputVolume(_ expected: OutputDevice, percent: Int) throws -> OutputDevice
     func restore(_ expectedZero: OutputDevice, snapshot: VolumeSnapshot) throws
@@ -55,6 +56,7 @@ public final class GuardController {
     public var recoveryConfirmationActive: Bool { recovery?.candidateSince != nil }
     /// True when the retained context was armed by zero-watch rather than by our own auto-zero write.
     public var recoveryImplicit: Bool { recovery?.implicit == true }
+    public var upgradeRecoveryID: UUID? { recovery.flatMap { $0.implicit ? nil : $0.id } }
     /// True after an explicit keep-silent or manual zero decision, until that device leaves volume zero.
     public var zeroWatchSuppressed: Bool { silencedZeroKey != nil }
     public private(set) var policy = IdlePolicy()
@@ -88,6 +90,8 @@ public final class GuardController {
         let originalVolume: VolumeSnapshot
         let implicit: Bool
         let volumeKnown: Bool
+        var routeGeneration: UInt64? = nil
+        var upgraded: UpgradeRecovery? = nil
         var playbackWasActive = false
         var playbackWasIgnoredOnly = false
         var promptInvalidated = false
@@ -117,15 +121,64 @@ public final class GuardController {
                 now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.audio = audio; self.scheduler = scheduler; self.preferences = preferences; self.now = now
     }
-    public func start() {
-        guard !running else { return }
+    public func start() { start(upgrade: nil) }
+
+    public func makeUpgradeRecovery(expectedID: UUID?) throws -> UpgradeRecovery? {
+        guard running, !sleeping, !retryPending, writeFault == nil, detectionFault == nil,
+              expectedID == upgradeRecoveryID else { throw GuardError("升级前恢复记录或检测状态已变化") }
+        guard let expectedID, let saved = recovery, saved.id == expectedID else { return nil }
+        let routeGeneration = audio.outputRouteGeneration
+        guard saved.routeGeneration == routeGeneration,
+              let current = try audio.currentDevice(), current.id == saved.zeroDevice.id,
+              current.uid == saved.zeroDevice.uid, current.route == saved.zeroDevice.route,
+              current.muted == saved.zeroDevice.muted, current.volume == 0 else {
+            throw GuardError("升级前输出、音量或静音状态已变化")
+        }
+        let output = try audio.upgradeOutput(for: current)
+        let handoff = UpgradeRecovery(deviceID: current.id, uid: current.uid, route: current.route,
+            muted: current.muted, layout: output.layout, originalBits: saved.originalVolume.values.map(\.bitPattern),
+            preferencesDigest: try UpgradeRecovery.digest(preferences), playbackWasActive: saved.playbackWasActive,
+            playbackWasIgnoredOnly: saved.playbackWasIgnoredOnly)
+        guard saved.originalVolume.controlLayout == output.layout,
+              handoff.matches(current, output, preferences: preferences),
+              audio.outputRouteGeneration == routeGeneration, try audio.currentDevice() == current else {
+            throw GuardError("升级前输出或音量通道无法验证")
+        }
+        return handoff
+    }
+
+    @discardableResult
+    public func start(upgrade: UpgradeRecovery?) -> Bool {
+        guard !running else { return false }
         detectionFault = nil; automaticRetryCount = 0; healthySince = nil; awaitingHealthy = false
         sustainedFaultMessage = nil; sustainedFaultCycles = 0
         running = true
         audio.onChange = { [weak self] in self?.refresh() }
         audio.onSignalCheck = { [weak self] in self?.refresh(signalOnly: true) }
         startHeartbeat()
-        do { try audio.start(); refresh() } catch { fail(error) }
+        var accepted = false
+        do {
+            try audio.start()
+            if let upgrade {
+                do {
+                    let routeGeneration = audio.outputRouteGeneration
+                    if let current = try audio.currentDevice(),
+                       upgrade.matches(current, try audio.upgradeOutput(for: current), preferences: preferences),
+                       audio.outputRouteGeneration == routeGeneration, try audio.currentDevice() == current {
+                        recovery = RecoveryContext(id: UUID(), zeroDevice: current, originalVolume: upgrade.snapshot,
+                            implicit: false, volumeKnown: true, routeGeneration: routeGeneration, upgraded: upgrade,
+                            playbackWasActive: upgrade.playbackWasActive, playbackWasIgnoredOnly: upgrade.playbackWasIgnoredOnly)
+                        automaticZero = AutomaticZero(id: current.id, selectionID: current.selectionID,
+                            generation: routeGeneration, previousVolume: upgrade.snapshot.displayVolume)
+                        recoveryEndReason = nil
+                        lastAction = "已接续升级前的自动归零记录"
+                        accepted = true
+                    }
+                } catch { record("upgradeReadFailed", "升级恢复检查未通过") }
+            }
+            refresh()
+        } catch { fail(error) }
+        return accepted && recovery?.upgraded != nil
     }
     public func stop() {
         record("stop", "应用退出")
@@ -231,7 +284,7 @@ public final class GuardController {
                         route: device.route, builtInSpeaker: device.builtInSpeaker, volume: 0,
                         muted: device.muted, controllable: device.controllable)
                     recovery = RecoveryContext(id: UUID(), zeroDevice: expectedZero, originalVolume: previousVolume,
-                                               implicit: false, volumeKnown: true)
+                                               implicit: false, volumeKnown: true, routeGeneration: audio.outputRouteGeneration)
                 }
                 phase = "postZeroRead"
                 self.device = try readOutput()
@@ -423,6 +476,14 @@ public final class GuardController {
             recovery = nil; recoveryEndReason = "设备或音量已变化，未恢复音量"
             refresh(); throw GuardError("设备或音量已变化，未恢复音量")
         }
+        if let upgraded = saved.upgraded {
+            guard saved.routeGeneration == audio.outputRouteGeneration,
+                  let output = try? audio.upgradeOutput(for: current),
+                  upgraded.matches(current, output, preferences: preferences) else {
+                automaticZero = nil; recovery = nil; recoveryEndReason = "升级后的输出或音量通道已变化"
+                refresh(); throw GuardError("升级后的输出或音量通道已变化")
+            }
+        }
         do { try audio.restore(current, snapshot: snapshot) }
         catch let AudioOperationFailure.cancelled(message) {
             automaticZero = nil; recovery = nil; recoveryEndReason = message; refresh(); throw GuardError(message)
@@ -472,7 +533,8 @@ public final class GuardController {
             } else if let current = device {
                 if current.id != saved.zeroDevice.id || current.selectionID != saved.zeroDevice.selectionID ||
                    current.volume != 0 || current.muted != saved.zeroDevice.muted ||
-                   !current.controllable || !preferences.includes(current) {
+                   !current.controllable || !preferences.includes(current) ||
+                   (saved.upgraded != nil && saved.routeGeneration != audio.outputRouteGeneration) {
                     recoveryEndReason = "输出设备、路由、音量或静音状态已变化"
                     recovery = nil
                 }

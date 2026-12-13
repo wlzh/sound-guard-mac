@@ -306,6 +306,9 @@ private final class FakeAudio: AudioService {
     var failSnapshot = false
     var beforeZero: (() -> Void)?
     var zeroSnapshot: VolumeSnapshot?
+    var upgradeLayout: [UInt32] = [0]
+    var upgradeValues: [Float]?
+    var restoredSnapshot: VolumeSnapshot?
     func start() throws { starts += 1; if failStart { throw GuardError("start", retryable: transient) } }
     func stop() { stops += 1; monitored = nil }
     func currentDevice() throws -> OutputDevice? {
@@ -338,6 +341,11 @@ private final class FakeAudio: AudioService {
         if failSnapshot { throw GuardError("snapshot") }
         return VolumeSnapshot(values: [device.volume])
     }
+    func upgradeOutput(for device: OutputDevice) throws -> UpgradeOutput {
+        if failSnapshot { throw GuardError("snapshot") }
+        return UpgradeOutput(layout: upgradeLayout,
+            snapshot: VolumeSnapshot(values: upgradeValues ?? Array(repeating: device.volume, count: upgradeLayout.count)))
+    }
     func zero(_ expected: OutputDevice) throws -> VolumeSnapshot {
         beforeZero?()
         if let zeroFailure { throw zeroFailure }
@@ -345,7 +353,7 @@ private final class FakeAudio: AudioService {
         guard device == expected else { throw GuardError("changed") }
         writes += 1; device = speaker(0, id: expected.id, uid: expected.uid, route: expected.route, builtIn: expected.builtInSpeaker)
         if failPostZeroRead { failRead = true }
-        return zeroSnapshot ?? VolumeSnapshot(values: [expected.volume])
+        return zeroSnapshot ?? VolumeSnapshot(values: [expected.volume], controlLayout: [0])
     }
     func setOutputVolume(_ expected: OutputDevice, percent: Int) throws -> OutputDevice {
         guard let device, device.id == expected.id, device.selectionID == expected.selectionID else {
@@ -364,6 +372,7 @@ private final class FakeAudio: AudioService {
         let volume = snapshot.displayVolume
         guard device == expectedZero, volume > 0, volume <= 1 else { throw GuardError("restore changed") }
         restoreWrites += 1
+        restoredSnapshot = snapshot
         device = speaker(volume, id: expectedZero.id, uid: expectedZero.uid, route: expectedZero.route,
                          builtIn: expectedZero.builtInSpeaker, muted: expectedZero.muted)
     }
@@ -383,6 +392,109 @@ final class ControllerTests: XCTestCase {
         controller = GuardController(audio: audio, scheduler: scheduler, now: { [unowned self] in self.time })
     }
     override func tearDown() { controller.stop(); controller = nil }
+    private func explicitUpgradeFixture() throws -> (UUID, Preferences, [Float]) {
+        var p = Preferences(); p.recoveryPromptEnabled = true
+        let original: [Float] = [Float(bitPattern: 0x3ef0a3d7), Float(bitPattern: 0x3e19999b)]
+        audio.device = speaker(original[0])
+        audio.upgradeLayout = [1, 2]
+        audio.zeroSnapshot = VolumeSnapshot(values: original, controlLayout: [1, 2])
+        controller.configure(p)
+        controller.start()
+        time = 300; controller.refresh()
+        guard let id = controller.upgradeRecoveryID else { throw GuardError("missing explicit fixture") }
+        return (id, p, original)
+    }
+    func testUpgradeCarriesExactChannelsAndNeverWritesOnImport() throws {
+        let (id, p, original) = try explicitUpgradeFixture()
+        guard let record = try controller.makeUpgradeRecovery(expectedID: id) else { throw GuardError("missing export") }
+        let decoded = try JSONDecoder().decode(UpgradeRecovery.self, from: JSONEncoder().encode(record))
+        let next = FakeAudio(); next.device = speaker(0); next.upgradeLayout = [1, 2]
+        let upgraded = GuardController(audio: next, scheduler: FakeScheduler(), preferences: p)
+        defer { upgraded.stop() }
+        XCTAssertTrue(upgraded.start(upgrade: decoded))
+        XCTAssertFalse(upgraded.start(upgrade: decoded))
+        XCTAssertEqual(upgraded.menuVolumeAction, .zero(previousVolume: original[0]))
+        XCTAssertFalse(upgraded.recoveryImplicit)
+        XCTAssertEqual(next.restoreWrites + next.volumeWrites + next.writes, 0)
+        XCTAssertEqual(next.device?.muted, false)
+        guard let importedID = upgraded.upgradeRecoveryID else { throw GuardError("missing import") }
+        XCTAssertNotEqual(id, importedID)
+        try upgraded.restoreVolume(for: importedID)
+        XCTAssertEqual(next.restoredSnapshot?.values.map(\.bitPattern), original.map(\.bitPattern))
+        XCTAssertEqual(next.restoreWrites, 1)
+        let noRecord = try upgraded.makeUpgradeRecovery(expectedID: nil)
+        XCTAssertNil(noRecord)
+    }
+    func testUpgradeRejectsChangedRecordOrUnreadableSource() throws {
+        let (id, _, _) = try explicitUpgradeFixture()
+        XCTAssertNil(try? controller.makeUpgradeRecovery(expectedID: UUID()))
+        XCTAssertNil(try? controller.makeUpgradeRecovery(expectedID: nil))
+        audio.failSnapshot = true
+        XCTAssertNil(try? controller.makeUpgradeRecovery(expectedID: id))
+        XCTAssertEqual(controller.upgradeRecoveryID, id)
+        audio.failSnapshot = false
+        audio.upgradeLayout = [0, 2]
+        XCTAssertNil(try? controller.makeUpgradeRecovery(expectedID: id))
+        audio.upgradeLayout = [1, 2]
+        audio.outputRouteGeneration += 1
+        XCTAssertNil(try? controller.makeUpgradeRecovery(expectedID: id))
+        XCTAssertEqual(audio.restoreWrites + audio.volumeWrites, 0)
+    }
+    func testUpgradeRejectsChangedRouteVolumeMuteLayoutAndReadFailure() throws {
+        let (id, p, _) = try explicitUpgradeFixture()
+        guard let record = try controller.makeUpgradeRecovery(expectedID: id) else { throw GuardError("missing export") }
+        for scenario in 0...7 {
+            let next = FakeAudio(); next.device = speaker(0); next.upgradeLayout = [1, 2]
+            var targetPrefs = p
+            switch scenario {
+            case 0: next.device = speaker(0, route: "different")
+            case 1: next.device = speaker(0.2, muted: true)
+            case 2: next.device = speaker(0, muted: true)
+            case 3: next.upgradeLayout = [0, 2]
+            case 4: next.failSnapshot = true
+            case 5: next.device = speaker(0, uid: "replacement")
+            case 6: targetPrefs.minutes += 1
+            default: next.upgradeValues = [0, 0.01]
+            }
+            let upgraded = GuardController(audio: next, scheduler: FakeScheduler(), preferences: targetPrefs)
+            XCTAssertFalse(upgraded.start(upgrade: record))
+            XCTAssertNil(upgraded.upgradeRecoveryID)
+            XCTAssertEqual(next.restoreWrites + next.writes + next.volumeWrites, 0)
+            upgraded.stop()
+        }
+    }
+    func testUpgradeNoRecordAndManualChangeAfterImport() throws {
+        XCTAssertNil(try? controller.makeUpgradeRecovery(expectedID: nil))
+        let (id, p, _) = try explicitUpgradeFixture()
+        guard let record = try controller.makeUpgradeRecovery(expectedID: id) else { throw GuardError("missing export") }
+        let next = FakeAudio(); next.device = speaker(0); next.upgradeLayout = [1, 2]
+        let upgraded = GuardController(audio: next, scheduler: FakeScheduler(), preferences: p)
+        defer { upgraded.stop() }
+        XCTAssertTrue(upgraded.start(upgrade: record))
+        guard let upgradedID = upgraded.upgradeRecoveryID else { throw GuardError("missing import") }
+        next.device = speaker(0.2)
+        upgraded.refresh()
+        XCTAssertNil(try? upgraded.restoreVolume(for: upgradedID))
+        let noRecord = try upgraded.makeUpgradeRecovery(expectedID: nil)
+        XCTAssertNil(noRecord)
+        XCTAssertEqual(next.restoreWrites, 0)
+    }
+    func testUpgradeRejectsOldRouteGenerationAfterImport() throws {
+        let (id, p, _) = try explicitUpgradeFixture()
+        guard let record = try controller.makeUpgradeRecovery(expectedID: id) else { throw GuardError("missing export") }
+        let next = FakeAudio(); next.device = speaker(0); next.upgradeLayout = [1, 2]
+        let upgraded = GuardController(audio: next, scheduler: FakeScheduler(), preferences: p)
+        defer { upgraded.stop() }
+        XCTAssertTrue(upgraded.start(upgrade: record))
+        guard let upgradedID = upgraded.upgradeRecoveryID else { throw GuardError("missing import") }
+        next.outputRouteGeneration += 1
+        XCTAssertNil(try? upgraded.restoreVolume(for: upgradedID))
+        XCTAssertNil(upgraded.upgradeRecoveryID)
+        XCTAssertTrue(upgraded.recoveryImplicit)
+        XCTAssertEqual(next.restoreWrites, 0)
+        let noExplicitRecord = try upgraded.makeUpgradeRecovery(expectedID: nil)
+        XCTAssertNil(noExplicitRecord)
+    }
     func testMenuVolumeWorksFromZeroAndManualZeroSuppressesRecovery() throws {
         var p = Preferences()
         p.recoveryPromptEnabled = true
@@ -1666,6 +1778,11 @@ let suites: [(XCTestCase, [(String, () throws -> Void)])] = [
         ("menu volume mute and route", controllerTests.testMenuVolumePreservesMuteOnExcludedDeviceAndRejectsStaleRoute),
         ("menu volume channel scaling", controllerTests.testMenuVolumeChannelScaling),
         ("menu volume presentation", controllerTests.testMenuVolumePresentationDistinguishesScalarMuteAndAction),
+        ("upgrade exact channels and no writes", controllerTests.testUpgradeCarriesExactChannelsAndNeverWritesOnImport),
+        ("upgrade changed record or failed preflight", controllerTests.testUpgradeRejectsChangedRecordOrUnreadableSource),
+        ("upgrade rejects changed output", controllerTests.testUpgradeRejectsChangedRouteVolumeMuteLayoutAndReadFailure),
+        ("upgrade no record and manual change", controllerTests.testUpgradeNoRecordAndManualChangeAfterImport),
+        ("upgrade prevents restoring an old route generation", controllerTests.testUpgradeRejectsOldRouteGenerationAfterImport),
         ("menu automatic zero and mute overlay", controllerTests.testMenuAutomaticZeroSurvivesMuteAndIsIndependentOfRecovery),
         ("menu automatic zero restore and manual volume", controllerTests.testMenuAutomaticZeroClearsAfterRestoreOrManualVolume),
         ("menu automatic zero output continuity", controllerTests.testMenuAutomaticZeroExpiresAfterOutputContinuityBreak),

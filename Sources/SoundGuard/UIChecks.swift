@@ -2,6 +2,44 @@ import AppKit
 import GuardCore
 
 func runUIChecks(outputDirectory: URL?) throws {
+    let upgradeSandbox = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: upgradeSandbox) }
+    let exchange = try UpgradeFiles(directory: upgradeSandbox)
+    let token = UUID()
+    let ticket = UpgradeTicket(token: token, sourcePID: 1, targetBuild: 33, expectedRecoveryID: nil,
+        boot: try UpgradeFiles.bootID(), requestedAt: UpgradeFiles.now)
+    try UpgradeFiles.validate(ticket, token: token)
+    precondition((try? UpgradeFiles.validate(ticket, token: UUID())) == nil)
+    let expired = UpgradeTicket(token: token, sourcePID: 1, targetBuild: 33, expectedRecoveryID: nil,
+        boot: ticket.boot, requestedAt: ticket.requestedAt - 60)
+    precondition((try? UpgradeFiles.validate(expired, token: token)) == nil)
+    let otherBoot = UpgradeTicket(token: token, sourcePID: 1, targetBuild: 33, expectedRecoveryID: nil,
+        boot: UUID().uuidString, requestedAt: ticket.requestedAt)
+    precondition((try? UpgradeFiles.validate(otherBoot, token: token)) == nil)
+    try exchange.prepare(ticket)
+    precondition((try? exchange.prepare(ticket)) == nil)
+    let request = try exchange.takeRequest(token)
+    precondition(request.token == token && (try? exchange.takeRequest(token)) == nil)
+    let receipt = UpgradeReceipt(ticket: request, sourceBuild: 32, recovery: nil, error: nil)
+    try exchange.publish(receipt)
+    precondition((try? exchange.publish(receipt)) == nil)
+    let receiptPath = upgradeSandbox.appendingPathComponent(token.uuidString + ".receipt")
+    let attributes = try FileManager.default.attributesOfItem(atPath: receiptPath.path)
+    precondition((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    let claimed = try exchange.receipt(token, remove: true)
+    precondition(claimed.recovery == nil && (try? exchange.receipt(token, remove: true)) == nil)
+    let malformed = Data("bad receipt".utf8)
+    try malformed.write(to: receiptPath)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: receiptPath.path)
+    precondition((try? exchange.receipt(token, remove: true)) == nil)
+    precondition(!FileManager.default.fileExists(atPath: receiptPath.path))
+    try exchange.mark(token, "receiver")
+    precondition(exchange.takeMark(token, "receiver") == true)
+    precondition(exchange.takeMark(token, "receiver") == nil)
+    try exchange.mark(token, "witness", false)
+    precondition(exchange.takeMark(token, "witness") == false)
+    precondition(exchange.takeMark(token, "witness") == nil)
+
     _ = NSApplication.shared; NSApp.appearance = NSAppearance(named: .aqua)
     let originalPreferences = UserDefaults.standard.data(forKey: "preferences.v1")
     let suite = "uk.869hr.SoundGuard.UIChecks.\(UUID().uuidString)"

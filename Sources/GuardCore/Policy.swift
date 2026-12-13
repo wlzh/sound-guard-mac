@@ -143,14 +143,17 @@ public struct PlaybackProcess: Equatable {
 }
 public struct VolumeSnapshot: Equatable {
     public let values: [Float]
+    public let controlLayout: [UInt32]?
     public var displayVolume: Float { values.max() ?? 0 }
-    public init(values: [Float]) { self.values = values }
+    public init(values: [Float], controlLayout: [UInt32]? = nil) {
+        self.values = values; self.controlLayout = controlLayout
+    }
     public func restoring(toPercent percent: Int?) throws -> VolumeSnapshot {
         guard !values.isEmpty, values.allSatisfy({ $0.isFinite && (0...1).contains($0) }),
               displayVolume > 0 else { throw GuardError("原音量记录无效") }
         guard let percent else { return self }
         guard (1...100).contains(percent) else { throw GuardError("恢复音量必须为 1–100%") }
-        return try adjusting(toPercent: percent)
+        return VolumeSnapshot(values: try adjusting(toPercent: percent).values, controlLayout: controlLayout)
     }
     public func adjusting(toPercent percent: Int) throws -> VolumeSnapshot {
         guard (0...100).contains(percent),
