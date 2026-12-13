@@ -433,10 +433,17 @@ final class ControllerTests: XCTestCase {
         XCTAssertEqual(show(speaker(0.001))?.value, "1%")
         XCTAssertEqual(show(speaker(0))?.value, "0%")
         XCTAssertEqual(show(speaker(0))?.detail, "")
+        XCTAssertNil(show(speaker(0))?.automaticTitle)
+        XCTAssertNil(show(speaker(0))?.previousValue)
         XCTAssertEqual(show(speaker(0.41, muted: true))?.value, "系统静音 · 设定音量 41%")
         XCTAssertEqual(show(speaker(0, muted: true))?.value, "系统静音 · 设定音量 0%")
         XCTAssertEqual(show(speaker(0, muted: true), .zero(previousVolume: 0.41))?.accessibilityValue,
                        "系统静音 · 设定音量 0%，卫士超时自动调零 · 调零前 41%")
+        let overlay = show(speaker(0, muted: true), .zero(previousVolume: 0.47))
+        XCTAssertEqual(overlay?.muted, true)
+        XCTAssertEqual(overlay?.number, "0%")
+        XCTAssertEqual(overlay?.automaticTitle, "超时自动调零")
+        XCTAssertEqual(overlay?.previousValue, "调零前 47%")
         XCTAssertEqual(show(speaker(0.41, muted: true), .mute(previousVolume: 0.41))?.detail,
                        "卫士超时自动静音 · 静音前 41%")
         XCTAssertEqual(show(speaker(0), .mute(previousVolume: 0))?.detail, "")

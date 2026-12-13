@@ -55,7 +55,8 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(menu.items.contains { $0.title == "立即归零" && !$0.isEnabled })
     precondition(menu.items.contains { $0.title == "保护设备…" && $0.action == #selector(AppDelegate.showDeviceSettings) })
     precondition(menu.items.first?.view != nil)
-    let volume = menu.items[1].view as! MenuVolumeView
+    let volume = menu.items[0].view as! MenuVolumeView
+    precondition(menu.items[1].isSeparatorItem && volume.title.stringValue == "系统音量")
     precondition(volume.slider.isEnabled && volume.slider.isContinuous && volume.slider.doubleValue == 0)
     precondition(volume.slider.minValue == 0 && volume.slider.maxValue == 100 && volume.value.stringValue == "0%")
     let nonZero = OutputDevice(id: builtIn.id, uid: builtIn.uid, name: builtIn.name, builtInSpeaker: true, volume: 0.29)
@@ -63,23 +64,25 @@ func runUIChecks(outputDirectory: URL?) throws {
     precondition(volume.slider.doubleValue == 29 && volume.value.stringValue == "29%")
     precondition(menu.items.contains { $0.title == "立即归零" && $0.isEnabled })
     delegate.previewCurrent = muted; delegate.previewState = .muted; delegate.updateStatus()
-    precondition(volume.slider.doubleValue == 30 && volume.value.stringValue == "系统静音 · 设定音量 30%")
+    precondition(volume.slider.doubleValue == 30 && volume.value.stringValue == "30%")
+    precondition(volume.title.stringValue == "系统静音" && volume.valueQualifier.stringValue == "设定音量")
     let mutedZero = OutputDevice(id: builtIn.id, uid: builtIn.uid, name: builtIn.name,
         builtInSpeaker: true, volume: 0, muted: true)
     delegate.previewCurrent = mutedZero; delegate.updateStatus()
-    precondition(volume.slider.doubleValue == 0 && volume.value.stringValue == "系统静音 · 设定音量 0%")
+    precondition(volume.slider.doubleValue == 0 && volume.value.stringValue == "0%")
     precondition(volume.detail.stringValue.isEmpty)
     delegate.previewVolumeAction = .zero(previousVolume: 1); delegate.updateStatus()
-    precondition(volume.detail.stringValue == "卫士超时自动调零 · 调零前 100%")
+    precondition(volume.title.stringValue == "超时自动调零" && volume.detail.stringValue == "调零前 100%")
+    precondition(volume.valueQualifier.stringValue == "静音 · 设定音量")
     precondition(volume.slider.accessibilityValueDescription() ==
         "系统静音 · 设定音量 0%，卫士超时自动调零 · 调零前 100%")
     delegate.previewCurrent = builtIn; delegate.previewState = .zero; delegate.updateStatus()
-    precondition(volume.value.stringValue == "0%" && !volume.detail.stringValue.isEmpty)
+    precondition(volume.value.stringValue == "0%" && volume.valueQualifier.isHidden && !volume.detail.stringValue.isEmpty)
     delegate.previewState = .fault("read failed"); delegate.updateStatus()
-    precondition(volume.slider.isHidden && volume.detail.stringValue.isEmpty)
+    precondition(volume.slider.isHidden && volume.value.stringValue.isEmpty && volume.note.stringValue == "read failed")
     delegate.previewVolumeAction = nil
     delegate.previewCurrent = headphones; delegate.previewState = .excluded; delegate.updateStatus()
-    precondition(!volume.slider.isEnabled && volume.value.stringValue == "设备已切换，请重新打开菜单")
+    precondition(!volume.slider.isEnabled && volume.detail.stringValue == "设备已切换，请重新打开菜单")
     delegate.previewCurrent = builtIn; delegate.previewState = .zero
     delegate.menuWillOpen(menu)
     precondition(menu.items.first { $0.title == "帮助与开源" }?.submenu?.items.contains {
@@ -93,14 +96,14 @@ func runUIChecks(outputDirectory: URL?) throws {
     let unsupportedMenu = NSMenu()
     delegate.previewCurrent = delegate.previewDevices?.last; delegate.previewState = .unsupported
     delegate.menuWillOpen(unsupportedMenu)
-    let unsupportedVolume = unsupportedMenu.items[1].view as! MenuVolumeView
-    precondition(unsupportedVolume.slider.isHidden && unsupportedVolume.value.stringValue == "此设备不支持调节")
+    let unsupportedVolume = unsupportedMenu.items[0].view as! MenuVolumeView
+    precondition(unsupportedVolume.slider.isHidden && unsupportedVolume.detail.stringValue == "此设备不支持调节")
     delegate.menuDidClose(unsupportedMenu)
     let countdownMenu = NSMenu()
     delegate.previewState = .waiting(ProcessInfo.processInfo.systemUptime + 60.25)
     delegate.menuWillOpen(countdownMenu)
-    let countdownHeader = countdownMenu.items.first!.view as! MenuHeaderView
-    let countdownTitle = countdownHeader.subviews.compactMap { $0 as? NSTextField }.first!
+    let countdownHeader = countdownMenu.items.first!.view as! MenuVolumeView
+    let countdownTitle = countdownHeader.context
     precondition(countdownTitle.stringValue.contains("分钟"))
     let thresholdTimer = delegate.menuCountdownTimer!
     func trackMenu(until condition: () -> Bool) {
@@ -162,9 +165,7 @@ func runUIChecks(outputDirectory: URL?) throws {
     let rows = NSStackView(); rows.orientation = .vertical; rows.alignment = .leading; rows.spacing = 2
     for entry in menu.items {
         let customView: NSView?
-        if entry.view is MenuHeaderView {
-            customView = UI.menuHeader(headline: "当前音量为 0%", detail: "内建扬声器")
-        } else if entry.view is MenuVolumeView {
+        if entry.view is MenuVolumeView {
             let row = MenuVolumeView(device: builtIn, target: nil, action: nil)
             row.update(device: builtIn, state: .zero)
             customView = row
@@ -188,40 +189,44 @@ func runUIChecks(outputDirectory: URL?) throws {
     rows.translatesAutoresizingMaskIntoConstraints = false; preview.addSubview(rows)
     NSLayoutConstraint.activate([rows.topAnchor.constraint(equalTo: preview.topAnchor, constant: 4), rows.leadingAnchor.constraint(equalTo: preview.leadingAnchor)])
     try render(preview, name: "menu-structure")
-    for (appearance, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
-        let surface = NativeSurface(frame: NSRect(x: 0, y: 0, width: 316, height: 72))
-        surface.appearance = NSAppearance(named: appearance)
-        let header = UI.menuHeader(headline: "当前音量为 0%", detail: "MacBook Pro扬声器")
-        UI.pin(header, in: surface, padding: 0); surface.layoutSubtreeIfNeeded()
-        let brand = header.subviews.compactMap { $0 as? NSStackView }.first!
-        let brandText = brand.arrangedSubviews.compactMap { $0 as? NSTextField }.first!
-        precondition(header.frame.height == 72 && !brandText.isHidden && brandText.frame.width > 40)
-        let fields = header.subviews.compactMap { $0 as? NSTextField }
-        let deviceLabel = fields.first { $0.stringValue == "MacBook Pro扬声器" }!
-        let bottomGap = deviceLabel.alignmentRect(forFrame: deviceLabel.frame).minY
-        precondition(bottomGap >= 0 && bottomGap <= 8)
-        try render(surface, name: "menu-header-" + suffix)
-        let volumeSurface = NativeSurface(frame: NSRect(x: 0, y: 0, width: 316, height: 69))
-        volumeSurface.appearance = surface.appearance
-        let row = MenuVolumeView(device: nonZero, target: nil, action: nil)
-        row.update(device: nonZero, state: .playing)
-        UI.pin(row, in: volumeSurface, padding: 0); volumeSurface.layoutSubtreeIfNeeded()
-        precondition(row.slider.frame.width > 270 && row.bounds.contains(row.slider.frame))
-        precondition(row.value.frame.width >= row.value.fittingSize.width && row.bounds.contains(row.value.frame))
-        try render(volumeSurface, name: "menu-volume-" + suffix)
-        row.update(device: mutedZero, state: .muted, action: .zero(previousVolume: 1))
-        volumeSurface.layoutSubtreeIfNeeded()
-        precondition(row.value.frame.width >= row.value.fittingSize.width && row.bounds.contains(row.value.frame))
-        precondition(row.detail.frame.width >= row.detail.fittingSize.width && row.bounds.contains(row.detail.frame))
-        try render(volumeSurface, name: "menu-volume-muted-auto-zero-" + suffix)
-    }
     let longName = String(repeating: "很长的输出设备名称", count: 12)
-    let compact = UI.menuHeader(headline: "保护需要检查", detail: longName)
-    let host = NativeSurface(frame: NSRect(x: 0, y: 0, width: 316, height: 72))
-    UI.pin(compact, in: host, padding: 0); host.layoutSubtreeIfNeeded()
-    let details = compact.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == longName }!
-    precondition(details.toolTip == longName && details.maximumNumberOfLines == 1)
-    precondition(compact.frame.width == 316 && details.alignmentRect(forFrame: details.frame).maxX <= 302)
+    let longDevice = OutputDevice(id: 1, uid: builtIn.uid, name: longName, builtInSpeaker: true, volume: 1)
+    let unreadable = OutputDevice(id: 1, uid: builtIn.uid, name: builtIn.name,
+        builtInSpeaker: true, volume: .nan, muted: true)
+    let cases: [(String, OutputDevice, GuardState, AutomaticVolumeAction?)] = [
+        ("normal", nonZero, .playing, nil), ("zero", builtIn, .zero, nil),
+        ("muted", muted, .muted, nil), ("auto-zero", builtIn, .zero, .zero(previousVolume: 0.47)),
+        ("overlay", mutedZero, .paused, .zero(previousVolume: 1)),
+        ("auto-mute", muted, .muted, .mute(previousVolume: 0.3)),
+        ("unreadable", unreadable, .unsupported, nil),
+        ("long-device", longDevice, .waiting(50), nil)
+    ]
+    for (appearance, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
+        for (name, device, state, action) in cases {
+            let host = NativeSurface(frame: NSRect(origin: .zero, size: MenuVolumeView.size))
+            host.appearance = NSAppearance(named: appearance)
+            let row = MenuVolumeView(device: device, target: nil, action: nil)
+            UI.pin(row, in: host, padding: 0)
+            row.update(device: device, state: state, action: action, now: 0)
+            host.layoutSubtreeIfNeeded()
+            for field in [row.title, row.value, row.valueQualifier, row.detail, row.context, row.note, row.inlineDevice] where !field.isHidden {
+                let rect = field.convert(field.alignmentRect(forFrame: field.frame), from: field.superview)
+                let inRow = field.convert(rect, to: row)
+                precondition(row.bounds.insetBy(dx: -1, dy: -1).contains(inRow), "\(name): \(field.stringValue) \(inRow)")
+                if field !== row.note && field !== row.inlineDevice {
+                    precondition(field.frame.width >= field.intrinsicContentSize.width, "\(name): \(field.stringValue)")
+                }
+            }
+            let titleRect = row.title.convert(row.title.bounds, to: row)
+            let valueRect = row.value.convert(row.value.bounds, to: row)
+            precondition(titleRect.maxX < valueRect.minX)
+            if !row.slider.isHidden { precondition(row.slider.frame.width > 270) }
+            if name == "long-device" {
+                precondition(row.inlineDevice.toolTip == longName && row.inlineDevice.accessibilityLabel() == longName)
+            }
+            try render(host, name: "menu-\(name)-\(suffix)")
+        }
+    }
     precondition(NSScreen.screens.contains(PlaybackScreenLocator.screen(for: [PlaybackProcess(pid: 0)], accessibilityTrusted: false)))
     let recoveryPrompt = RecoveryPrompt(id: UUID(), deviceName: "内建扬声器", volume: 0.25,
         processes: [PlaybackProcess(pid: 0)], timeout: 60)

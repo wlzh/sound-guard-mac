@@ -7,8 +7,15 @@ public enum AutomaticVolumeAction: Equatable {
 
 public struct MenuVolumePresentation {
     public let percent: Int
-    public let value: String
-    public let detail: String
+    public let muted: Bool
+    public let automaticTitle: String?
+    public let previousValue: String?
+    public var number: String { "\(percent)%" }
+    public var value: String { muted ? "系统静音 · 设定音量 \(number)" : number }
+    public var detail: String {
+        guard let automaticTitle, let previousValue else { return "" }
+        return "卫士\(automaticTitle) · \(previousValue)"
+    }
     public var accessibilityValue: String { detail.isEmpty ? value : "\(value)，\(detail)" }
 
     public static func percent(_ volume: Float) -> Int {
@@ -19,14 +26,17 @@ public struct MenuVolumePresentation {
     public init?(device: OutputDevice, action: AutomaticVolumeAction?) {
         guard device.controllable, device.volume.isFinite, (0...1).contains(device.volume) else { return nil }
         percent = Self.percent(device.volume)
-        value = device.muted ? "系统静音 · 设定音量 \(percent)%" : "\(percent)%"
+        muted = device.muted
         switch action {
         case .zero(let previous) where device.volume == 0 && previous.isFinite && previous > 0 && previous <= 1:
-            detail = "卫士超时自动调零 · 调零前 \(Self.percent(previous))%"
+            automaticTitle = "超时自动调零"
+            previousValue = "调零前 \(Self.percent(previous))%"
         case .mute(let previous) where device.muted && previous == device.volume:
-            detail = "卫士超时自动静音 · 静音前 \(Self.percent(previous))%"
+            automaticTitle = "超时自动静音"
+            previousValue = "静音前 \(Self.percent(previous))%"
         default:
-            detail = ""
+            automaticTitle = nil
+            previousValue = nil
         }
     }
 }
