@@ -2,7 +2,7 @@ import AppKit
 import GuardCore
 
 extension AppDelegate {
-    private var menuStatus: (headline: String, detail: String) {
+    private func menuStatus(now: TimeInterval) -> (headline: String, detail: String) {
         var detail = displayDevice?.name ?? "连接输出设备后自动核对"
         if case .fault(let message) = displayState {
             detail = message + (controller.automaticRecoveryArmed ? "；将自动重试" : "")
@@ -13,13 +13,13 @@ extension AppDelegate {
                 : "等待系统音频资源释放"
         }
         let headlineState: GuardState = displayState == .zero && displayDevice?.muted == true ? .muted : displayState
-        return (GuardPresentation.headline(headlineState, now: ProcessInfo.processInfo.systemUptime), detail)
+        return (GuardPresentation.headline(headlineState, now: now), detail)
     }
     func menuWillOpen(_ menu: NSMenu) {
         if previewState == nil { controller.refresh() }
         menu.removeAllItems(); menu.autoenablesItems = false
         let header = NSMenuItem(); header.isEnabled = false
-        let (headline, detail) = menuStatus
+        let (headline, detail) = menuStatus(now: ProcessInfo.processInfo.systemUptime)
         header.view = UI.menuHeader(headline: headline, detail: detail)
         let volume = NSMenuItem()
         let volumeView = MenuVolumeView(device: displayDevice, target: self, action: #selector(adjustMenuVolume(_:)))
@@ -56,18 +56,48 @@ extension AppDelegate {
         updateOpenStatusMenu()
     }
     func menuDidClose(_ menu: NSMenu) {
-        if openStatusMenu === menu { openStatusMenu = nil }
+        if openStatusMenu === menu {
+            openStatusMenu = nil
+            stopMenuCountdown()
+        }
         for item in menu.items { item.view = nil }
     }
     func updateOpenStatusMenu() {
         guard let menu = openStatusMenu else { return }
-        let (headline, detail) = menuStatus
-        (menu.items.first?.view as? MenuHeaderView)?.update(headline: headline, detail: detail)
+        updateMenuHeader(in: menu)
         (menu.items.dropFirst().first?.view as? MenuVolumeView)?.update(device: displayDevice, state: displayState,
             action: previewState == nil ? controller.menuVolumeAction : previewVolumeAction)
         menu.items.first { $0.action == #selector(zeroNow) }?.isEnabled =
             displayState != .retrying && displayState != .sleeping &&
             (displayDevice.map { controller.preferences.includes($0) && $0.controllable && $0.volume > 0 } ?? false)
+    }
+    func stopMenuCountdown() {
+        menuCountdownTimer?.invalidate()
+        menuCountdownTimer = nil
+        menuCountdownDeadline = nil
+    }
+    private func updateMenuHeader(in menu: NSMenu) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let (headline, detail) = menuStatus(now: now)
+        (menu.items.first?.view as? MenuHeaderView)?.update(headline: headline, detail: detail)
+        guard case .waiting(let deadline) = displayState, deadline > now else {
+            stopMenuCountdown()
+            return
+        }
+        guard menuCountdownDeadline != deadline || menuCountdownTimer == nil else { return }
+        stopMenuCountdown()
+        menuCountdownDeadline = deadline
+        let remaining = deadline - now
+        // Above one minute, wake just once to cross the strict threshold.
+        let delay = remaining >= 60 ? remaining - 60 + 0.01 : min(1, remaining)
+        let timer = Timer(fire: Date(timeIntervalSinceNow: delay), interval: 0, repeats: false) { [weak self] fired in
+            guard let self, self.menuCountdownTimer === fired else { return }
+            self.stopMenuCountdown()
+            if let menu = self.openStatusMenu { self.updateMenuHeader(in: menu) }
+        }
+        menuCountdownTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .eventTracking)
     }
     @objc private func adjustMenuVolume(_ sender: NSSlider) {
         guard let view = sender.superview as? MenuVolumeView, sender.isEnabled,

@@ -37,7 +37,11 @@ public enum GuardPresentation {
         case .zero: return "当前音量为 0%"
         case .muted: return "系统已静音"
         case .playing: return "正在播放，保持音量"
-        case .waiting(let deadline): return "空闲中，约 \(max(1, Int(ceil((deadline - now) / 60)))) 分钟后归零"
+        case .waiting(let deadline):
+            let remaining = deadline - now
+            if remaining >= 60 { return "空闲中，约 \(Int(ceil(remaining / 60))) 分钟后归零" }
+            if remaining > 0 { return "空闲中，\(max(1, Int(remaining))) 秒后归零" }
+            return "空闲计时已到，等待归零"
         case .paused: return "自动保护已暂停"
         case .sleeping: return "睡眠中，等待唤醒"
         case .retrying: return "正在重新核对"

@@ -43,10 +43,21 @@ final class PolicyTests: XCTestCase {
         XCTAssertEqual(GuardPresentation.headline(.zero, now: 0), "当前音量为 0%")
         XCTAssertEqual(GuardPresentation.headline(.playing, now: 0), "正在播放，保持音量")
         XCTAssertEqual(GuardPresentation.headline(.waiting(301), now: 0), "空闲中，约 6 分钟后归零")
-        XCTAssertEqual(GuardPresentation.headline(.waiting(0), now: 1), "空闲中，约 1 分钟后归零")
         XCTAssertEqual(GuardPresentation.headline(.retrying, now: 0), "正在重新核对")
         XCTAssertEqual(GuardPresentation.headline(.checkingSignal, now: 0), "正在等待音频样本")
         XCTAssertEqual(GuardPresentation.headline(.fault("internal details"), now: 0), "保护需要检查")
+    }
+    func testMenuCountdownBoundaries() {
+        let waiting = GuardState.waiting(100)
+        XCTAssertEqual(GuardPresentation.headline(waiting, now: 40), "空闲中，约 1 分钟后归零")
+        XCTAssertEqual(GuardPresentation.headline(waiting, now: 40.01), "空闲中，59 秒后归零")
+        XCTAssertEqual(GuardPresentation.headline(waiting, now: 41), "空闲中，59 秒后归零")
+        XCTAssertEqual(GuardPresentation.headline(waiting, now: 55), "空闲中，45 秒后归零")
+        XCTAssertEqual(GuardPresentation.headline(waiting, now: 56), "空闲中，44 秒后归零")
+        XCTAssertEqual(GuardPresentation.headline(waiting, now: 99), "空闲中，1 秒后归零")
+        XCTAssertEqual(GuardPresentation.headline(waiting, now: 99.9), "空闲中，1 秒后归零")
+        XCTAssertEqual(GuardPresentation.headline(waiting, now: 100), "空闲计时已到，等待归零")
+        XCTAssertEqual(GuardPresentation.headline(waiting, now: 101), "空闲计时已到，等待归零")
     }
     func testDefaultSettings() {
         let p = Preferences(); XCTAssertEqual(p.timeout, 300); XCTAssertTrue(p.enabled)
@@ -1549,6 +1560,7 @@ let meterTests = MeterTests()
 let suites: [(XCTestCase, [(String, () throws -> Void)])] = [
     (policyTests, [
         ("status presentation", policyTests.testStatusPresentation),
+        ("menu countdown boundaries", policyTests.testMenuCountdownBoundaries),
         ("defaults", policyTests.testDefaultSettings),
         ("ignored app identity", policyTests.testIgnoredRecoveryAppIdentityAndMigration),
         ("ignored app mixed playback", policyTests.testIgnoredRecoveryAppMixedPlaybackStillPrompts),

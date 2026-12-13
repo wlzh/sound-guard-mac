@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         preferences: Preferences.decode(defaults.data(forKey: "preferences.v1")))
     var status: NSStatusItem!
     weak var openStatusMenu: NSMenu?
+    var menuCountdownTimer: Timer?
+    var menuCountdownDeadline: TimeInterval?
     var settings: NSWindow?
     var about: NSWindow?
     var minutesField: NSTextField?
@@ -83,6 +85,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        openStatusMenu = nil
+        stopMenuCountdown()
         controller.stop()
         recoveryPresenter.close()
         observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }

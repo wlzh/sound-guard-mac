@@ -96,6 +96,37 @@ func runUIChecks(outputDirectory: URL?) throws {
     let unsupportedVolume = unsupportedMenu.items[1].view as! MenuVolumeView
     precondition(unsupportedVolume.slider.isHidden && unsupportedVolume.value.stringValue == "此设备不支持调节")
     delegate.menuDidClose(unsupportedMenu)
+    let countdownMenu = NSMenu()
+    delegate.previewState = .waiting(ProcessInfo.processInfo.systemUptime + 60.25)
+    delegate.menuWillOpen(countdownMenu)
+    let countdownHeader = countdownMenu.items.first!.view as! MenuHeaderView
+    let countdownTitle = countdownHeader.subviews.compactMap { $0 as? NSTextField }.first!
+    precondition(countdownTitle.stringValue.contains("分钟"))
+    let thresholdTimer = delegate.menuCountdownTimer!
+    func trackMenu(until condition: () -> Bool) {
+        let timeout = Date(timeIntervalSinceNow: 3)
+        while !condition() && Date() < timeout {
+            _ = RunLoop.main.run(mode: .eventTracking, before: min(timeout, Date(timeIntervalSinceNow: 0.05)))
+        }
+        precondition(condition())
+    }
+    trackMenu { countdownTitle.stringValue.contains("秒后归零") }
+    precondition(!thresholdTimer.isValid)
+    let firstSecond = countdownTitle.stringValue
+    trackMenu { countdownTitle.stringValue != firstSecond }
+    precondition(countdownTitle.stringValue.contains("秒后归零"))
+    delegate.previewState = .waiting(ProcessInfo.processInfo.systemUptime + 0.2); delegate.updateStatus()
+    precondition(countdownTitle.stringValue.contains("1 秒后归零"))
+    trackMenu { delegate.menuCountdownTimer == nil }
+    precondition(countdownTitle.stringValue == "空闲计时已到，等待归零")
+    delegate.previewState = .waiting(ProcessInfo.processInfo.systemUptime + 45); delegate.updateStatus()
+    let playbackTimer = delegate.menuCountdownTimer!
+    delegate.previewState = .playing; delegate.updateStatus()
+    precondition(!playbackTimer.isValid && delegate.menuCountdownTimer == nil)
+    delegate.previewState = .waiting(ProcessInfo.processInfo.systemUptime + 45); delegate.updateStatus()
+    let closeTimer = delegate.menuCountdownTimer!
+    delegate.menuDidClose(countdownMenu); delegate.updateStatus()
+    precondition(!closeTimer.isValid && delegate.menuCountdownTimer == nil)
     delegate.previewCurrent = builtIn; delegate.previewState = .zero
     func render(_ view: NSView?, name: String) throws {
         guard let directory = outputDirectory, let view else { return }
